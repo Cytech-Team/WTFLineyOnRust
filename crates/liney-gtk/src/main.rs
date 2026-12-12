@@ -1,9 +1,17 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use chrono::TimeZone;
+
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-mod mock;
+use liney_core::events::CoreEvent;
+use liney_core::models::{Chat, ChatKind, Message};
+use liney_core::paths::AppPaths;
+use liney_core::runtime::{CoreCommand, CoreHandle, CoreOptions, LoginState};
 
 const APP_ID: &str = "dev.cytechteam.wtf-liney";
 
@@ -23,7 +31,7 @@ fn main() -> glib::ExitCode {
 
 fn load_css() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_data(include_str!("../resources/style.css"));
+    provider.load_from_string(include_str!("../resources/style.css"));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
@@ -33,21 +41,246 @@ fn load_css() {
     }
 }
 
+struct AppState {
+    core: CoreHandle,
+    chats: Vec<Chat>,
+    current_chat: Option<String>,
+    stack: gtk::Stack,
+    list: gtk::ListBox,
+    list_stack: gtk::Stack,
+    header_slot: gtk::Box,
+    header_name: gtk::Label,
+    header_status: gtk::Label,
+    messages: gtk::Box,
+    messages_scroller: gtk::ScrolledWindow,
+    composer: gtk::Entry,
+    login_status: gtk::Label,
+    login_pin: gtk::Label,
+    login_button: gtk::Button,
+    qr_slot: Rc<RefCell<Option<qrcodegen::QrCode>>>,
+    login_area: gtk::DrawingArea,
+    auth_banner: gtk::Box,
+    auth_button: gtk::Button,
+}
+
 fn build_ui(app: &adw::Application) {
+    let paths = match AppPaths::discover() {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::error!(%error, "cannot resolve app paths");
+            return;
+        }
+    };
+    let core = match liney_core::runtime::spawn(CoreOptions::new(paths)) {
+        Ok(core) => core,
+        Err(error) => {
+            tracing::error!(%error, "cannot start core runtime");
+            return;
+        }
+    };
+
+    let list = gtk::ListBox::new();
+    list.add_css_class("chat-list");
+    list.set_selection_mode(gtk::SelectionMode::Single);
+
+    let list_stack = gtk::Stack::new();
+    list_stack.set_vexpand(true);
+    let list_scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .child(&list)
+        .vexpand(true)
+        .build();
+    list_stack.add_named(&list_scroller, Some("list"));
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    empty.set_valign(gtk::Align::Center);
+    empty.set_halign(gtk::Align::Center);
+    let empty_title = gtk::Label::new(Some("ยังไม่มีแชท"));
+    empty_title.add_css_class("empty-title");
+    let empty_detail = gtk::Label::new(Some("เข้าสู่ระบบเพื่อโหลดรายการแชท"));
+    empty_detail.add_css_class("empty-detail");
+    empty.append(&empty_title);
+    empty.append(&empty_detail);
+    list_stack.add_named(&empty, Some("empty"));
+    list_stack.set_visible_child_name("empty");
+
+    let header_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    header_slot.set_size_request(40, 40);
+    let header_name = gtk::Label::new(Some("เลือกแชท"));
+    header_name.add_css_class("conv-name");
+    header_name.set_xalign(0.0);
+    let header_status = gtk::Label::new(Some("ยังไม่ได้เลือกแชท"));
+    header_status.add_css_class("conv-status");
+    header_status.set_xalign(0.0);
+
+    let messages = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    messages.add_css_class("message-stage");
+    let messages_scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .child(&messages)
+        .vexpand(true)
+        .build();
+
+    let composer = gtk::Entry::new();
+    composer.set_placeholder_text(Some("เลือกแชทเพื่ออ่านข้อความ"));
+    composer.set_sensitive(false);
+    composer.add_css_class("composer-entry");
+
+    let login_status = gtk::Label::new(Some("กดสร้าง QR เพื่อเข้าสู่ระบบ"));
+    login_status.add_css_class("login-status");
+    login_status.set_wrap(true);
+    login_status.set_justify(gtk::Justification::Center);
+    let login_pin = gtk::Label::new(None);
+    login_pin.add_css_class("login-pin");
+    login_pin.set_visible(false);
+    let login_button = gtk::Button::with_label("สร้าง QR");
+    login_button.add_css_class("primary-button");
+    let qr_slot = Rc::new(RefCell::new(None));
+    let login_area = gtk::DrawingArea::new();
+    login_area.set_content_width(260);
+    login_area.set_content_height(260);
+    login_area.set_halign(gtk::Align::Center);
+    login_area.set_valign(gtk::Align::Center);
+    {
+        let slot = qr_slot.clone();
+        login_area.set_draw_func(move |_, cr, width, height| {
+            draw_qr(&slot, cr, width, height);
+        });
+    }
+
+    let auth_banner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    auth_banner.add_css_class("auth-banner");
+    auth_banner.set_visible(false);
+    let auth_label = gtk::Label::new(Some("เซสชันหมดอายุ · ต้องเข้าสู่ระบบอีกครั้ง"));
+    auth_label.set_hexpand(true);
+    auth_label.set_xalign(0.0);
+    let auth_button = gtk::Button::with_label("เข้าสู่ระบบ");
+    auth_button.add_css_class("auth-banner-button");
+    auth_banner.append(&auth_label);
+    auth_banner.append(&auth_button);
+
+    let stack = gtk::Stack::new();
+    stack.set_vexpand(true);
+    stack.set_hexpand(true);
+
+    let state = Rc::new(RefCell::new(AppState {
+        core,
+        chats: Vec::new(),
+        current_chat: None,
+        stack: stack.clone(),
+        list: list.clone(),
+        list_stack: list_stack.clone(),
+        header_slot: header_slot.clone(),
+        header_name: header_name.clone(),
+        header_status: header_status.clone(),
+        messages: messages.clone(),
+        messages_scroller: messages_scroller.clone(),
+        composer: composer.clone(),
+        login_status: login_status.clone(),
+        login_pin: login_pin.clone(),
+        login_button: login_button.clone(),
+        qr_slot: qr_slot.clone(),
+        login_area: login_area.clone(),
+        auth_banner: auth_banner.clone(),
+        auth_button: auth_button.clone(),
+    }));
+
+    connect_signals(&state);
+    let main_page = build_main_page(&state);
+    let login_page = build_login_page(&state);
+    stack.add_named(&main_page, Some("main"));
+    stack.add_named(&login_page, Some("login"));
+    stack.set_visible_child_name("main");
+
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Liney — LINE, made for Linux. · 0.1.0 (Rust)")
+        .title("WTF Liney — LINE for Linux (Rust)")
         .default_width(1164)
         .default_height(792)
         .build();
+    window.set_content(Some(&stack));
+    window.present();
 
+    let events = state.borrow_mut().core.take_events();
+    if let Some(mut events) = events {
+        let event_state = state.clone();
+        glib::spawn_future_local(async move {
+            while let Some(event) = events.recv().await {
+                handle_core_event(&event_state, event);
+            }
+        });
+    }
+}
+
+fn connect_signals(state: &Rc<RefCell<AppState>>) {
+    {
+        let list = state.borrow().list.clone();
+        let state = state.clone();
+        list.connect_row_selected(move |_, row| {
+            let Some(row) = row else {
+                return;
+            };
+            let chat_id = row.widget_name().to_string();
+            if chat_id.is_empty() {
+                return;
+            }
+            let chat = {
+                let state = state.borrow();
+                state.chats.iter().find(|chat| chat.id == chat_id).cloned()
+            };
+            let Some(chat) = chat else {
+                return;
+            };
+            {
+                let state = state.borrow();
+                state.set_conversation(&chat);
+                state.clear_messages("กำลังโหลดข้อความ...");
+            }
+            {
+                let mut state = state.borrow_mut();
+                state.current_chat = Some(chat.id.clone());
+            }
+            state.borrow().core.send(CoreCommand::LoadMessages {
+                chat_id: chat.id,
+                limit: 80,
+            });
+        });
+    }
+    {
+        let login_button = state.borrow().login_button.clone();
+        let state = state.clone();
+        login_button.connect_clicked(move |button| {
+            button.set_sensitive(false);
+            let state = state.borrow();
+            state.login_status.set_text("กำลังสร้าง QR...");
+            state.login_pin.set_visible(false);
+            state.core.send(CoreCommand::StartQrLogin);
+        });
+    }
+    {
+        let auth_button = state.borrow().auth_button.clone();
+        let state = state.clone();
+        auth_button.connect_clicked(move |_| {
+            let state = state.borrow();
+            state.stack.set_visible_child_name("login");
+            state.login_status.set_text("กำลังสร้าง QR...");
+            state.login_button.set_sensitive(false);
+            state.core.send(CoreCommand::StartQrLogin);
+        });
+    }
+}
+
+fn build_main_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.append(&state.borrow().auth_banner);
     let shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     shell.add_css_class("app-shell");
     shell.append(&nav_rail());
-    shell.append(&chat_list_panel());
-    shell.append(&conversation());
-    window.set_content(Some(&shell));
-    window.present();
+    shell.append(&chat_panel(state));
+    shell.append(&conversation_panel(state));
+    page.append(&shell);
+    page
 }
 
 fn nav_rail() -> gtk::Box {
@@ -71,7 +304,11 @@ fn nav_rail() -> gtk::Box {
     spacer.set_vexpand(true);
     rail.append(&spacer);
 
-    rail.append(&rail_button("preferences-system-notifications-symbolic", "ยังไม่อ่าน", false));
+    rail.append(&rail_button(
+        "preferences-system-notifications-symbolic",
+        "ยังไม่อ่าน",
+        false,
+    ));
     rail.append(&rail_button("emblem-system-symbolic", "ตั้งค่า", false));
     rail
 }
@@ -95,12 +332,22 @@ fn rail_button(icon: &str, label: &str, active: bool) -> gtk::Button {
 }
 
 fn brand_mark() -> gtk::Box {
-    let mark = avatar("L", "#20c96e", 38);
-    mark.add_css_class("brand-mark");
-    mark
+    let brand = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    brand.add_css_class("brand-mark");
+    brand.set_size_request(38, 38);
+    let bytes = glib::Bytes::from_static(include_bytes!("../resources/liney-logo.png"));
+    match gdk::Texture::from_bytes(&bytes) {
+        Ok(texture) => {
+            let image = gtk::Image::from_paintable(Some(&texture));
+            image.set_pixel_size(38);
+            brand.append(&image);
+        }
+        Err(_) => brand.append(&avatar("L", "avatar-c2", 38)),
+    }
+    brand
 }
 
-fn chat_list_panel() -> gtk::Box {
+fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.add_css_class("chat-list-panel");
     panel.set_size_request(322, -1);
@@ -123,6 +370,7 @@ fn chat_list_panel() -> gtk::Box {
     top.append(&spacer);
     let new_chat = gtk::Button::with_label("+");
     new_chat.add_css_class("new-chat-button");
+    new_chat.set_tooltip_text(Some("สร้างแชทใหม่ (M2)"));
     top.append(&new_chat);
     header.append(&top);
 
@@ -139,24 +387,7 @@ fn chat_list_panel() -> gtk::Box {
     filters.append(&chip("เพิ่มเติม", false));
     header.append(&filters);
     panel.append(&header);
-
-    let list = gtk::ListBox::new();
-    list.add_css_class("chat-list");
-    list.set_selection_mode(gtk::SelectionMode::Single);
-    for (index, chat) in mock::CHATS.iter().enumerate() {
-        let row = chat_row(chat);
-        list.append(&row);
-        if index == 1 {
-            list.select_row(Some(&row));
-        }
-    }
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .child(&list)
-        .vexpand(true)
-        .build();
-    panel.append(&scroller);
+    panel.append(&state.borrow().list_stack);
     panel
 }
 
@@ -169,66 +400,17 @@ fn chip(label: &str, active: bool) -> gtk::Button {
     button
 }
 
-fn chat_row(chat: &mock::ChatRow) -> gtk::ListBoxRow {
-    let row = gtk::ListBoxRow::new();
-    row.set_activatable(true);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    content.add_css_class("chat-row");
-    let avatar = avatar(chat.initials, chat.color, 42);
-    if chat.online {
-        avatar.add_css_class("online");
-    }
-    content.append(&avatar);
-
-    let copy = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    copy.set_hexpand(true);
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let name = gtk::Label::new(Some(chat.name));
-    name.add_css_class("chat-name");
-    name.set_xalign(0.0);
-    name.set_hexpand(true);
-    name.set_ellipsize(pango::EllipsizeMode::End);
-    let time = gtk::Label::new(Some(chat.time));
-    time.add_css_class("chat-time");
-    top.append(&name);
-    top.append(&time);
-    copy.append(&top);
-
-    let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let preview = gtk::Label::new(Some(chat.preview));
-    preview.add_css_class("chat-preview");
-    preview.set_xalign(0.0);
-    preview.set_hexpand(true);
-    preview.set_ellipsize(pango::EllipsizeMode::End);
-    bottom.append(&preview);
-    if let Some(unread) = chat.unread {
-        let badge = gtk::Label::new(Some(&unread.to_string()));
-        badge.add_css_class("unread-badge");
-        bottom.append(&badge);
-    }
-    copy.append(&bottom);
-    content.append(&copy);
-    row.set_child(Some(&content));
-    row
-}
-
-fn conversation() -> gtk::Box {
+fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.add_css_class("conversation");
     panel.set_hexpand(true);
 
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     header.add_css_class("conv-header");
-    header.append(&avatar("ท", "#6f4a35", 40));
+    header.append(&state.borrow().header_slot);
     let person = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let name = gtk::Label::new(Some("ทับสิบสับทิบบิสบัท"));
-    name.add_css_class("conv-name");
-    name.set_xalign(0.0);
-    let status = gtk::Label::new(Some("กลุ่ม · LINE"));
-    status.add_css_class("conv-status");
-    status.set_xalign(0.0);
-    person.append(&name);
-    person.append(&status);
+    person.append(&state.borrow().header_name);
+    person.append(&state.borrow().header_status);
     header.append(&person);
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
@@ -242,24 +424,343 @@ fn conversation() -> gtk::Box {
         header.append(&icon_button(icon, label));
     }
     panel.append(&header);
+    panel.append(&state.borrow().messages_scroller);
 
-    let messages = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    messages.add_css_class("message-stage");
-    let divider = gtk::Label::new(Some("14:20"));
-    divider.add_css_class("date-divider");
-    messages.append(&divider);
-    for message in mock::MESSAGES {
-        messages.append(&message_row(message));
+    let composer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    composer.add_css_class("composer");
+    for icon in [
+        "mail-attachment-symbolic",
+        "insert-image-symbolic",
+        "face-smile-symbolic",
+    ] {
+        composer.append(&icon_button(icon, "แนบ"));
     }
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .child(&messages)
-        .vexpand(true)
+    composer.append(&state.borrow().composer);
+    let send = gtk::Button::builder()
+        .icon_name("mail-send-symbolic")
         .build();
-    panel.append(&scroller);
-    panel.append(&composer());
+    send.add_css_class("send-button");
+    send.set_tooltip_text(Some("ส่ง (M2)"));
+    send.set_sensitive(false);
+    composer.append(&send);
+    panel.append(&composer);
     panel
+}
+
+fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    page.add_css_class("login-page");
+    page.set_halign(gtk::Align::Center);
+    page.set_valign(gtk::Align::Center);
+    page.set_vexpand(true);
+
+    let title = gtk::Label::new(Some("เข้าสู่ระบบ LINE"));
+    title.add_css_class("login-title");
+    page.append(&title);
+    let warning = gtk::Label::new(Some(
+        "ไคลเอนต์ LINE ที่ไม่เป็นทางการ · การใช้ไคลเอนต์บุคคลที่สามอาจขัดข้อกำหนดของ LINE และทำให้บัญชีถูกจำกัดได้ ใช้บัญชีที่รับความเสี่ยงได้",
+    ));
+    warning.add_css_class("login-warning");
+    warning.set_wrap(true);
+    warning.set_max_width_chars(46);
+    warning.set_justify(gtk::Justification::Center);
+    page.append(&warning);
+
+    let qr_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    qr_card.add_css_class("qr-card");
+    qr_card.set_halign(gtk::Align::Center);
+    qr_card.append(&state.borrow().login_area);
+    page.append(&qr_card);
+    page.append(&state.borrow().login_status);
+    page.append(&state.borrow().login_pin);
+    page.append(&state.borrow().login_button);
+
+    let note = gtk::Label::new(Some("เปิด LINE บนมือถือ → เพิ่มเพื่อน/สแกน QR → สแกนรหัสด้านบน"));
+    note.add_css_class("login-note");
+    note.set_wrap(true);
+    note.set_max_width_chars(46);
+    note.set_justify(gtk::Justification::Center);
+    page.append(&note);
+    page
+}
+
+fn select_chat_row(state: &Rc<RefCell<AppState>>, chat_id: Option<&str>) {
+    let (list, target) = {
+        let state = state.borrow();
+        let target = chat_id
+            .map(str::to_string)
+            .or_else(|| state.chats.first().map(|chat| chat.id.clone()));
+        (state.list.clone(), target)
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let mut index = 0;
+    while let Some(row) = list.row_at_index(index) {
+        if row.widget_name() == target {
+            list.select_row(Some(&row));
+            return;
+        }
+        index += 1;
+    }
+}
+
+fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
+    match event {
+        CoreEvent::ChatsChanged(chats) => {
+            let current = {
+                let mut state = state.borrow_mut();
+                state.chats = chats.clone();
+                state.set_chat_rows(&chats);
+                state.current_chat.clone()
+            };
+            select_chat_row(state, current.as_deref());
+        }
+        CoreEvent::MessagesChanged { chat_id, messages } => {
+            let state = state.borrow();
+            if state.current_chat.as_deref() == Some(chat_id.as_str()) {
+                state.set_messages(&messages);
+            }
+        }
+        CoreEvent::QrCode { url } => {
+            if let Ok(qr) = qrcodegen::QrCode::encode_text(&url, qrcodegen::QrCodeEcc::Medium) {
+                *state.borrow().qr_slot.borrow_mut() = Some(qr);
+            }
+            let state = state.borrow();
+            state.stack.set_visible_child_name("login");
+            state.login_area.queue_draw();
+            state.login_status.set_text("สแกน QR ด้วยแอป LINE บนมือถือ");
+            state.login_button.set_sensitive(true);
+            state.login_pin.set_visible(false);
+        }
+        CoreEvent::PinCode { code } => {
+            let state = state.borrow();
+            state.login_pin.set_text(&format!("PIN: {code}"));
+            state.login_pin.set_visible(true);
+            state.login_status.set_text("กรอก PIN นี้ในแอป LINE บนมือถือ");
+        }
+        CoreEvent::AuthState {
+            authenticated,
+            account_id: _,
+        } => {
+            let (chats_empty, stack) = {
+                let state = state.borrow();
+                (state.chats.is_empty(), state.stack.clone())
+            };
+            if authenticated {
+                let state = state.borrow();
+                state.auth_banner.set_visible(false);
+                stack.set_visible_child_name("main");
+            } else if chats_empty {
+                let state = state.borrow();
+                state.login_status.set_text("สแกน QR เพื่อเข้าสู่ระบบ");
+                stack.set_visible_child_name("login");
+            } else {
+                state.borrow().auth_banner.set_visible(true);
+                stack.set_visible_child_name("main");
+            }
+        }
+        CoreEvent::LoginState {
+            state: login_state,
+            detail,
+        } => {
+            let state = state.borrow();
+            match login_state {
+                LoginState::Required => {
+                    if state.chats.is_empty() {
+                        state.stack.set_visible_child_name("login");
+                    } else {
+                        state.auth_banner.set_visible(true);
+                    }
+                }
+                LoginState::Waiting => {
+                    state.login_status.set_text("กำลังสร้าง QR...");
+                }
+                LoginState::Failed => {
+                    state
+                        .login_status
+                        .set_text(&format!("เข้าสู่ระบบไม่สำเร็จ: {detail}"));
+                    state.login_button.set_sensitive(true);
+                }
+            }
+        }
+        CoreEvent::Error(error) => {
+            tracing::warn!(%error, "core error");
+        }
+        CoreEvent::ConnectionChanged { connected, detail } => {
+            tracing::debug!(connected, %detail, "connection changed");
+        }
+        CoreEvent::Message(_) | CoreEvent::MessageUpdated(_) | CoreEvent::SyncProgress { .. } => {}
+    }
+}
+
+impl AppState {
+    fn set_chat_rows(&self, chats: &[Chat]) {
+        self.list.remove_all();
+        for chat in chats {
+            let row = chat_row(chat);
+            row.set_widget_name(&chat.id);
+            self.list.append(&row);
+        }
+        self.list_stack
+            .set_visible_child_name(if chats.is_empty() { "empty" } else { "list" });
+    }
+
+    fn set_conversation(&self, chat: &Chat) {
+        while let Some(child) = self.header_slot.first_child() {
+            self.header_slot.remove(&child);
+        }
+        self.header_slot
+            .append(&avatar(&initials_for(&chat.name), color_for(&chat.id), 40));
+        self.header_name.set_text(&chat.name);
+        self.header_status.set_text(match chat.kind {
+            ChatKind::Dm => "แชทส่วนตัว · LINE",
+            ChatKind::Group => "กลุ่ม · LINE",
+            ChatKind::OpenChat => "OpenChat",
+        });
+        self.composer
+            .set_placeholder_text(Some(&format!("ส่งข้อความถึง {}", chat.name)));
+        self.composer.set_sensitive(false);
+    }
+
+    fn clear_messages(&self, placeholder: &str) {
+        while let Some(child) = self.messages.first_child() {
+            self.messages.remove(&child);
+        }
+        if !placeholder.is_empty() {
+            let label = gtk::Label::new(Some(placeholder));
+            label.add_css_class("message-placeholder");
+            label.set_halign(gtk::Align::Center);
+            label.set_margin_top(24);
+            self.messages.append(&label);
+        }
+    }
+
+    fn set_messages(&self, messages: &[Message]) {
+        self.clear_messages("");
+        if messages.is_empty() {
+            self.clear_messages("ยังไม่มีข้อความในแคช");
+            return;
+        }
+        let show_sender = self
+            .current_chat
+            .as_ref()
+            .and_then(|id| self.chats.iter().find(|chat| &chat.id == id))
+            .map(|chat| chat.kind != ChatKind::Dm)
+            .unwrap_or(false);
+        let mut last_date = String::new();
+        for message in messages {
+            let date = format_date(message.created_time);
+            if date != last_date {
+                let divider = gtk::Label::new(Some(&date));
+                divider.add_css_class("date-divider");
+                divider.set_halign(gtk::Align::Center);
+                self.messages.append(&divider);
+                last_date = date;
+            }
+            self.messages.append(&message_row(message, show_sender));
+        }
+        scroll_to_bottom(&self.messages_scroller);
+    }
+}
+
+fn chat_row(chat: &Chat) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    row.set_activatable(true);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    content.add_css_class("chat-row");
+    content.append(&avatar(&initials_for(&chat.name), color_for(&chat.id), 42));
+
+    let copy = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    copy.set_hexpand(true);
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let name = gtk::Label::new(Some(&chat.name));
+    name.add_css_class("chat-name");
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    name.set_ellipsize(pango::EllipsizeMode::End);
+    let time = gtk::Label::new(Some(&format_chat_time(chat.last_message_time)));
+    time.add_css_class("chat-time");
+    top.append(&name);
+    top.append(&time);
+    copy.append(&top);
+
+    let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let preview = gtk::Label::new(Some(if chat.preview.is_empty() {
+        "ยังไม่มีข้อความ"
+    } else {
+        &chat.preview
+    }));
+    preview.add_css_class("chat-preview");
+    preview.set_xalign(0.0);
+    preview.set_hexpand(true);
+    preview.set_ellipsize(pango::EllipsizeMode::End);
+    bottom.append(&preview);
+    if chat.unread > 0 {
+        let badge = gtk::Label::new(Some(&chat.unread.min(99).to_string()));
+        badge.add_css_class("unread-badge");
+        bottom.append(&badge);
+    }
+    copy.append(&bottom);
+    content.append(&copy);
+    row.set_child(Some(&content));
+    row
+}
+
+fn message_row(message: &Message, show_sender: bool) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    row.add_css_class("message-row");
+    if message.is_mine {
+        row.add_css_class("mine");
+        row.set_halign(gtk::Align::End);
+    }
+    let sender = message
+        .sender_name
+        .clone()
+        .or_else(|| message.sender_id.clone())
+        .unwrap_or_default();
+    if !message.is_mine {
+        row.append(&avatar(&initials_for(&sender), color_for(&sender), 30));
+    }
+    let cluster = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    cluster.add_css_class("message-cluster");
+    if !message.is_mine
+        && show_sender
+        && let Some(name) = &message.sender_name
+    {
+        let label = gtk::Label::new(Some(name));
+        label.add_css_class("message-sender");
+        label.set_xalign(0.0);
+        cluster.append(&label);
+    }
+    let bubble = gtk::Label::new(Some(&message_text(message)));
+    bubble.add_css_class("bubble");
+    bubble.set_wrap(true);
+    bubble.set_xalign(0.0);
+    bubble.set_selectable(true);
+    cluster.append(&bubble);
+    let time = gtk::Label::new(Some(&format_time(message.created_time)));
+    time.add_css_class("message-time");
+    time.set_xalign(if message.is_mine { 1.0 } else { 0.0 });
+    cluster.append(&time);
+    row.append(&cluster);
+    row
+}
+
+fn message_text(message: &Message) -> String {
+    if !message.text.trim().is_empty() {
+        return message.text.clone();
+    }
+    match message.content_type.as_str() {
+        "IMAGE" => "รูปภาพ".into(),
+        "VIDEO" => "วิดีโอ".into(),
+        "AUDIO" => "เสียง".into(),
+        "FILE" => "ไฟล์".into(),
+        "STICKER" => "สติกเกอร์".into(),
+        "CONTACT" => "ผู้ติดต่อ".into(),
+        "LOCATION" => "ตำแหน่ง".into(),
+        _ => "ข้อความ".into(),
+    }
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -269,70 +770,135 @@ fn icon_button(icon: &str, label: &str) -> gtk::Button {
     button
 }
 
-fn message_row(message: &mock::MessageRow) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
-    row.add_css_class("message-row");
-    if message.mine {
-        row.add_css_class("mine");
-        row.set_halign(gtk::Align::End);
-    }
-    if !message.mine {
-        row.append(&avatar(message.initials, message.color, 30));
-    }
-    let cluster = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    cluster.add_css_class("message-cluster");
-    if !message.mine {
-        let sender = gtk::Label::new(Some(message.sender));
-        sender.add_css_class("message-sender");
-        sender.set_xalign(0.0);
-        cluster.append(&sender);
-    }
-    let bubble = gtk::Label::new(Some(message.text));
-    bubble.add_css_class("bubble");
-    bubble.set_wrap(true);
-    bubble.set_xalign(0.0);
-    bubble.set_selectable(true);
-    cluster.append(&bubble);
-    let time = gtk::Label::new(Some(message.time));
-    time.add_css_class("message-time");
-    time.set_xalign(if message.mine { 1.0 } else { 0.0 });
-    cluster.append(&time);
-    row.append(&cluster);
-    row
-}
-
-fn composer() -> gtk::Box {
-    let area = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    area.add_css_class("composer");
-    for icon in ["mail-attachment-symbolic", "insert-image-symbolic", "face-smile-symbolic"] {
-        area.append(&icon_button(icon, "แนบ"));
-    }
-    let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("ส่งข้อความถึง ทับสิบสับทิบบิสบัท"));
-    entry.set_hexpand(true);
-    entry.add_css_class("composer-entry");
-    area.append(&entry);
-    let send = gtk::Button::builder().icon_name("mail-send-symbolic").build();
-    send.add_css_class("send-button");
-    send.set_tooltip_text(Some("ส่ง"));
-    area.append(&send);
-    area
-}
-
 fn avatar(initials: &str, color: &str, size: i32) -> gtk::Box {
     let avatar = gtk::Box::new(gtk::Orientation::Vertical, 0);
     avatar.add_css_class("avatar");
     avatar.set_size_request(size, size);
     avatar.set_halign(gtk::Align::Center);
     avatar.set_valign(gtk::Align::Center);
-    // Colors come from a per-row CSS class-free inline provider to keep the
-    // mock readable; real avatars become textures in M1.
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(&format!(".avatar {{ background: {}; }}", color));
-    // The provider is intentionally scoped to this widget.
-    avatar.style_context().add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    avatar.add_css_class(color);
     let label = gtk::Label::new(Some(initials));
     label.add_css_class("avatar-initials");
     avatar.append(&label);
     avatar
+}
+
+fn initials_for(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return "?".into();
+    }
+    let mut chars = trimmed.chars();
+    let first = chars.next().unwrap_or('?');
+    match chars.next() {
+        Some(second) if first.is_ascii_alphabetic() && second.is_ascii_alphabetic() => {
+            format!("{first}{second}").to_uppercase()
+        }
+        _ => first.to_uppercase().to_string(),
+    }
+}
+
+fn color_for(seed: &str) -> &'static str {
+    const CLASSES: [&str; 8] = [
+        "avatar-c0",
+        "avatar-c1",
+        "avatar-c2",
+        "avatar-c3",
+        "avatar-c4",
+        "avatar-c5",
+        "avatar-c6",
+        "avatar-c7",
+    ];
+    let hash = seed.bytes().fold(0usize, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as usize)
+    });
+    CLASSES[hash % CLASSES.len()]
+}
+
+fn format_chat_time(ms: i64) -> String {
+    let Some(date) = chrono::Local.timestamp_millis_opt(ms).single() else {
+        return String::new();
+    };
+    if date.date_naive() == chrono::Local::now().date_naive() {
+        date.format("%H:%M").to_string()
+    } else {
+        date.format("%d/%m").to_string()
+    }
+}
+
+fn format_time(ms: i64) -> String {
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|date| date.format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn format_date(ms: i64) -> String {
+    let Some(date) = chrono::Local.timestamp_millis_opt(ms).single() else {
+        return String::new();
+    };
+    if date.date_naive() == chrono::Local::now().date_naive() {
+        "วันนี้".into()
+    } else {
+        date.format("%d/%m/%Y").to_string()
+    }
+}
+
+fn scroll_to_bottom(scroller: &gtk::ScrolledWindow) {
+    let adjustment = scroller.vadjustment();
+    glib::idle_add_local_once(move || {
+        adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
+    });
+}
+
+fn draw_qr(
+    slot: &Rc<RefCell<Option<qrcodegen::QrCode>>>,
+    cr: &gtk::cairo::Context,
+    width: i32,
+    height: i32,
+) {
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    let _ = cr.paint();
+    let slot = slot.borrow();
+    let Some(qr) = slot.as_ref() else {
+        return;
+    };
+    let modules = qr.size() as f64;
+    let quiet = 4.0;
+    let total = modules + quiet * 2.0;
+    let scale = (width.min(height) as f64) / total;
+    let offset_x = (width as f64 - modules * scale) / 2.0;
+    let offset_y = (height as f64 - modules * scale) / 2.0;
+    cr.set_source_rgb(0.04, 0.06, 0.08);
+    for y in 0..qr.size() {
+        for x in 0..qr.size() {
+            if qr.get_module(x, y) {
+                cr.rectangle(
+                    offset_x + x as f64 * scale,
+                    offset_y + y as f64 * scale,
+                    scale,
+                    scale,
+                );
+            }
+        }
+    }
+    let _ = cr.fill();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qr_draw_handles_a_real_code() {
+        let qr =
+            qrcodegen::QrCode::encode_text("https://line.me/R/test", qrcodegen::QrCodeEcc::Medium)
+                .expect("qr");
+        let slot = Rc::new(RefCell::new(Some(qr)));
+        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 260, 260)
+            .expect("surface");
+        let cr = gtk::cairo::Context::new(&surface).expect("context");
+        draw_qr(&slot, &cr, 260, 260);
+    }
 }
