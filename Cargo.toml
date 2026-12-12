@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/liney-core", "crates/liney-gtk", "src-tauri"]
+members = ["crates/liney-core", "crates/liney-gtk"]
 
 [workspace.package]
 edition = "2024"
@@ -9,7 +9,6 @@ license = "MIT"
 repository = "https://github.com/Cytech-Team/WTFLineyOnRust"
 
 [workspace.dependencies]
-anyhow = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

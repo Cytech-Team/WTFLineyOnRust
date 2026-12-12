@@ -1,146 +1,110 @@
 # WTF Liney on Rust — Architecture
 
-Status: M0 scaffold. The Tauri shell launches and renders the exact production
-Liney React UI (login screen verified under Xvfb). The engine is a stub that
-grows into the Rust core.
+Status: M0. The pure Rust GTK4/libadwaita shell renders the Liney layout with
+mock data. The engine and persistence layers exist as crate skeletons.
 
-## The fidelity decision
+## Decision: pure Rust GTK rewrite
 
-"Looks and feels the same" rules out rewriting the UI in a different toolkit.
-GTK4/libadwaita was scaffolded first, but every widget, spacing rule and motion
-detail would have to be recreated; the result would never be 100% identical.
+The UI must be rewritten, not embedded. Tauri and React reuse were rejected
+because they keep a webview and JavaScript. This client is native Rust:
 
-The chosen path:
+- GTK4 + libadwaita for the window, widgets, accessibility and theming.
+- CSS tuned to Liney's palette, spacing, radii and typography.
+- line-rs for login, E2EE, Talk/OpenChat, push and media.
+- SQLite (rusqlite) as the local source of truth.
 
-- **UI:** the existing Liney React bundle, unchanged.
-- **Shell:** Tauri 2 (Rust + WebKitGTK).
-- **Engine:** Rust (line-rs), behind the same RPC contract the UI already uses.
-- **Bridge:** a small JS shim implements `window.lineyDesktop` (the Electron
-  preload surface) on top of Tauri commands.
-
-The React code therefore renders exactly as it does in Electron, while the
-Electron main process, Node worker and Node engine are replaced by Rust.
-
-## Why a separate application
-
-- Own app id: `dev.cytechteam.wtf-liney`.
-- Own data directory: `~/.local/share/wtf-liney`.
-- Own LINE session; never reads or writes Liney's SQLite/session.
-- No shared single-instance lock, so both apps can run side by side.
+Pixel-level parity is a visual-QA process: every screen is compared against
+the Electron Liney window and adjusted until it feels the same. The shell in
+M0 establishes the layout, palette and widget vocabulary.
 
 ## Process model
 
 ```text
-┌───────────────── Tauri process ─────────────────┐
-│ WebKitGTK webview                                │
-│   exact Liney React UI                           │
-│   window.lineyDesktop  (JS bridge)               │
-│        │ invoke commands        ▲ listen events  │
-│        ▼                        │                │
-│ Tauri command layer ────────────┘                │
-│        │                                         │
-│        ▼                                         │
-│ liney-core (Rust)                                │
-│   session · SQLite · sync · outbox · media       │
-│   line-rs (LEGY push, Talk, E2EE, OBS)           │
-└───────────────────────────────────────────────────┘
+┌──────────────────── GTK main thread ────────────────────┐
+│ ApplicationWindow · navigation rail · chat list          │
+│ conversation · composer · dialogs · settings             │
+│        │ commands (async-channel)   ▲ CoreEvent          │
+│        ▼                            │                    │
+│   CoreHandle ───────────────────────┘                    │
+└───────────────┬──────────────────────────────────────────┘
+                │
+        ┌───────▼────────┐
+        │ Tokio runtime  │  line-rs (LEGY push, Talk, OBS)
+        │ + SQLite actor │  rusqlite writes on one thread
+        └────────────────┘
 ```
 
-The webview never gets Node or filesystem access; it only sees the narrow
-bridge contract. The Rust side owns credentials, the database and network.
-
-## Bridge contract (UI unchanged)
-
-| `window.lineyDesktop` | Tauri command |
-|---|---|
-| `start()` | `engine_start` |
-| `request(method, params, timeout)` | `engine_request` |
-| `stop()` | `engine_stop` |
-| `invoke(command, args)` | `desktop_command` |
-| `openDialog(options)` | `open_dialog` |
-| `window(cmd, label, options)` | `window_command` |
-| `emit(label, name, payload)` | `desktop_emit` |
-| `onEngine(cb)` | Tauri event `liney:engine:event` |
-| `onEvent(cb)` | Tauri event `liney:desktop:event` |
-| `pathForFile(file)` | Tauri drag/drop path (TODO) |
-
-`scripts/tauri-bridge.js` installs this object before the React bundle runs.
-Event payloads keep the Electron shapes (`{type, ...}` for engine events,
-`{name, payload}` for desktop events), so the UI's reducers stay untouched.
+- No network or database I/O on the GTK thread.
+- A dedicated Tokio runtime owns line-rs; SQLite runs through one blocking
+  actor so `rusqlite` is never shared across threads.
+- Events are normalized and persisted before the UI model changes.
+- The UI is cache-first: local rows render before the session is restored.
 
 ## Crates
 
-### `crates/liney-core`
+### `liney-gtk` (product)
 
-- `paths`: XDG dirs, 0700 permissions, no shared state with Liney.
+- `main.rs`: application, CSS provider, window, navigation rail, chat list,
+  conversation, composer.
+- `mock.rs`: temporary rows shaped like the final DTOs.
+- Next: `login`, `chat_list`, `conversation`, `settings` modules; GTK
+  `ListStore` models fed by `liney-core`; virtualized message list.
+- The design language lives in `resources/style.css`: dark surfaces
+  (`#101318`/`#15191f`/`#1b2026`), green accent `#20c96e`, 12-16px radii,
+  10-23px type scale.
+
+### `liney-core`
+
+- `paths`: XDG directories, 0700 permissions, never Liney's data dir.
 - `session`: line-rs `Device`, `FileStorage`, QR/email login, restore.
-- `storage`: SQLite schema/migrations; source of truth for UI state.
+- `storage`: SQLite schema/migrations (accounts, chats, messages, outbox,
+  media_cache, sync_state).
 - `sync`: push health, polling fallback, delta sync, read state.
-- `outbox`: persist-before-send, optimistic local ids, ACK reconciliation.
+- `outbox`: persist-before-send, optimistic local ids, retries.
 - `media`: lazy OBS download/decrypt, bounded disk cache.
-- `events`: normalized `CoreEvent` values.
-- `models` / `settings`: DTOs and preferences.
+- `events`/`models`/`settings`: DTOs and normalized events.
 
-### `src-tauri`
+## UI structure
 
-- Tauri builder, window config, capabilities.
-- Command layer translating the bridge calls into `liney-core` work.
-- Event forwarding from Rust to the webview.
-- Window title mirroring `document.title` so the native title matches Liney.
+- **Navigation rail:** brand, Chat, Friends, OpenChat, Calls, unread, Settings.
+- **Chat list:** header, search entry, filter chips, rows with avatar,
+  preview, time and unread badge; single selection.
+- **Conversation:** header with avatar/name/status/actions, date dividers,
+  message bubbles with sender and time, composer with attach/image/emoji and
+  send.
+- **Login:** QR/email tabs, usage warning, QR generation state — next.
+- **Settings:** theme, notifications, storage, session — next.
 
-### `crates/liney-gtk`
+## Data and security
 
-An earlier native GTK4 reference spike. It is **not** the product; it exists to
-compare native behaviour and is not part of the port path.
-
-## Porting plan
-
-The UI is already final. Work proceeds engine-first, method by method, with the
-Electron engine's RPC semantics as the contract:
-
-1. **Auth:** `auth.reconnect`, `auth.qr.start`, `auth.pin`, `auth.password.start`,
-   `auth.logout`, `auth.ready` events. line-rs provides QR/email/token login.
-2. **Chat list:** `chats.list`, `friends.list`, `openchat.list`,
-   `chat.local_flags`, `chat.official_accounts`; cache-first, then delta.
-3. **Messages:** `message.list`, `message.history`, `message.read_state`,
-   `message.send`, `message.react`, `message.unsend`, `message.delete_for_me`.
-4. **Media/stickers:** `media.preview`, `media.send`, sticker and emoji
-   catalogues, lazy thumbnails.
-5. **Live sync:** line-rs LEGY push events → normalized DB rows → events.
-6. **Settings/updates:** settings persistence, update checks per package type.
-7. **Calls:** see the parity gap below.
-
-Every method is implemented in Rust and verified against the same UI; the
-bridge contract does not change.
-
-## Feature parity gap: calls
-
-line-rs currently exposes no 1:1 call transport. The Electron Liney has working
-voice calls and experimental video calls. A Rust port cannot be 100%
-feature-identical until one of these happens:
-
-1. line-rs publishes a call transport (preferred; track upstream), or
-2. Liney implements the call stack in Rust (large, protocol-heavy), or
-3. the port keeps a deliberate, documented exception for calls.
-
-The UI already hides/disables what the engine reports as unavailable, so the
-port will degrade visibly only in the call feature until this is resolved.
-This is the one known blocker to true 100% parity.
-
-## Data, security and packaging
-
-- SQLite (WAL) for chats/messages/outbox/media/sync cursors.
-- line-rs session JSON 0600 inside a 0700 data dir; keyring sealing later.
+- SQLite WAL; one transaction per event batch; indexes on
+  `(account_id, chat_id, created_time DESC, id DESC)`.
+- line-rs session JSON 0600 in a 0700 data dir; keyring sealing later.
 - No raw payloads, QR data, tokens or profile dumps in logs.
-- Flatpak first, then AppImage/DEB/RPM; separate app id and desktop file.
-- Tests: core unit tests, bridge contract tests, GTK/WebKit smoke under Xvfb,
-  live checks with a disposable account.
+- Separate app id/desktop file/data dir from the Electron Liney.
 
-## Milestones
+## Porting milestones
 
-- **M0 (this commit):** Tauri shell, exact React UI, bridge, login screen.
-- **M1:** auth + chat list + read messages from SQLite.
-- **M2:** send/receive, outbox, media.
-- **M3:** push/polling parity, notifications, settings.
-- **M4:** packaging + release CI.
-- **Calls:** blocked on line-rs upstream (or a separate Rust call stack).
+- **M0 (this commit):** GTK shell, palette, chat list, conversation, composer,
+  mock data, CSS.
+- **M1:** login via line-rs + cached chat list + message list from SQLite.
+- **M2:** send/receive, outbox, read state, delta sync.
+- **M3:** LEGY push, polling fallback, media/stickers, notifications.
+- **M4:** settings, packaging (Flatpak first), release CI.
+
+## Calls: the parity gap
+
+line-rs exposes no 1:1 call transport. Electron Liney has working voice calls
+and experimental video calls. True 100% feature parity therefore needs one of:
+
+1. line-rs publishes a call transport (track upstream), or
+2. Liney implements the call stack in Rust, or
+3. calls remain a documented exception.
+
+The UI will disable call controls until the core reports them available.
+
+## Risks
+
+- line-rs is young; pin its revision and keep the adapter small.
+- Unofficial clients can be restricted by LINE; test with a disposable account.
+- GTK pixel parity needs repeated visual comparison, not a one-shot rewrite.

@@ -1,45 +1,36 @@
 # WTF Liney on Rust
 
-A separate Rust port path for Liney that keeps the **exact React UI** and
-replaces the Electron/Node shell and engine with Rust.
+A **pure Rust** rewrite of Liney for Linux: GTK4 + libadwaita, line-rs for the
+LINE protocol, SQLite for local state. There is no Electron, no Tauri, no
+webview and no JavaScript.
 
-- Shell: **Tauri 2** (Rust, WebKitGTK)
-- UI: the production Liney React bundle, reused verbatim
+- UI: GTK4 + libadwaita, rewritten in Rust, styled to match Liney
 - Protocol: [line-rs](https://github.com/softnetics/line-rs) (Rust port of LINEJS)
-- Storage: SQLite cache, line-rs JSON session, own XDG data directory
-- Status: **M0 scaffold + login UI renders**; engine RPCs are being ported.
-
-The React UI is not rewritten. A small bridge maps the existing
-`window.lineyDesktop` preload contract onto Tauri commands, so the UI source
-and its behaviour stay identical while the engine moves to Rust behind it.
+- Storage: SQLite cache + line-rs JSON session, own XDG data directory
+- Status: **M0 shell** — navigation rail, chat list, conversation, composer and
+  mock data render. Engine wiring (login, real chats, messages) is next.
 
 > [!WARNING]
 > Unofficial client. LINE's terms can change and a third-party client can put
-> the account at risk. Use an account you can afford to lose. This experiment
-> uses its own session and never opens Liney's Electron data directory.
+> the account at risk. Use an account you can afford to lose. This app never
+> reads Liney's Electron data directory.
 
 ## Build
 
-Requirements: Rust 1.88+, `webkit2gtk-4.1`, GTK3 development headers, and a
-built Liney web bundle.
-
 ```sh
-# Copy the exact production Liney UI and inject the Tauri bridge
-LINEY_UI_DIST=/home/namkrub/liney/dist ./scripts/sync-ui.sh
-
-cargo run -p wtf-liney
+cargo run -p liney-gtk
 ```
 
-For headless verification on Xvfb, WebKit needs its sandbox disabled (only in
-that test environment): `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`.
+Requires Rust 1.88+, GTK 4.20+ and libadwaita 1.7+ development packages.
 
 ## Layout
 
 ```text
-src-tauri/           Tauri shell, commands, capabilities
-scripts/             sync-ui.sh + tauri-bridge.js (preload contract shim)
-crates/liney-core/   line-rs session, SQLite, sync, outbox, media, events
-crates/liney-gtk/    experimental native GTK shell (reference spike, not product)
+crates/liney-gtk/   pure Rust GTK4/libadwaita UI
+  src/main.rs       shell, rail, chat list, conversation, composer
+  src/mock.rs       mock rows (replaced by liney-core queries)
+  resources/        CSS and assets
+crates/liney-core/  line-rs session, SQLite, sync, outbox, media, events
 docs/ARCHITECTURE.md
 ```
 
