@@ -1429,6 +1429,7 @@ name = "liney-core"
 version = "0.1.0"
 dependencies = [
  "line-rs",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1444,6 +1445,7 @@ dependencies = [
  "chrono",
  "gtk4",
  "libadwaita",
+ "libc",
  "liney-core",
  "qrcodegen",
  "tokio",

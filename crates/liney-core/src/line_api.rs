@@ -159,9 +159,6 @@ fn user_meta(user: &line_rs::client::User) -> ChatMeta {
     ChatMeta { name, avatar_url }
 }
 
-/// Fetch every active chat box, resolving group and friend names. Failures to
-/// resolve one name fall back to the mid; they never hide the chat.
-
 /// Resolve arbitrary user mids through getContactsV2, which is available on
 /// DesktopWin where getContactsV3 is not.
 async fn contacts_v2(client: &Client, mids: &[String]) -> Result<HashMap<String, ChatMeta>> {
@@ -201,6 +198,8 @@ async fn contacts_v2(client: &Client, mids: &[String]) -> Result<HashMap<String,
     Ok(result)
 }
 
+/// Fetch every active chat box, resolving group and friend names. Failures to
+/// resolve one name fall back to a friendly placeholder; they never hide the chat.
 pub async fn fetch_chats(client: &Client) -> Result<Vec<ChatModel>> {
     let page = client
         .base

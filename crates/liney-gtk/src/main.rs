@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use chrono::TimeZone;
 
+use gtk::gdk::prelude::*;
+use gtk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use libadwaita as adw;
@@ -61,6 +63,7 @@ struct AppState {
     messages_scroller: gtk::ScrolledWindow,
     composer: gtk::Entry,
     send_button: gtk::Button,
+    search: gtk::SearchEntry,
     login_status: gtk::Label,
     login_pin: gtk::Label,
     login_button: gtk::Button,
@@ -69,7 +72,7 @@ struct AppState {
     auth_banner: gtk::Box,
     auth_button: gtk::Button,
     authenticated: bool,
-    avatars: HashMap<String, gdk::Texture>,
+    avatars: HashMap<String, Pixbuf>,
 }
 
 fn build_ui(app: &adw::Application) {
@@ -133,6 +136,9 @@ fn build_ui(app: &adw::Application) {
         .vexpand(true)
         .build();
 
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("ค้นหาแชตหรือเพื่อน"));
+    search.add_css_class("search-entry");
     let composer = gtk::Entry::new();
     composer.set_placeholder_text(Some("เลือกแชทเพื่ออ่านข้อความ"));
     composer.set_sensitive(false);
@@ -201,6 +207,7 @@ fn build_ui(app: &adw::Application) {
         messages_scroller: messages_scroller.clone(),
         composer: composer.clone(),
         send_button: send_button.clone(),
+        search: search.clone(),
         login_status: login_status.clone(),
         login_pin: login_pin.clone(),
         login_button: login_button.clone(),
@@ -212,6 +219,7 @@ fn build_ui(app: &adw::Application) {
         avatars: HashMap::new(),
     }));
 
+    state.borrow().show_empty_conversation();
     connect_signals(&state);
     let main_page = build_main_page(&state);
     let login_page = build_login_page(&state);
@@ -305,6 +313,13 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
         let state = state.clone();
         send_button.connect_clicked(move |_| submit_composer(&state));
     }
+    {
+        let search = state.borrow().search.clone();
+        let state = state.clone();
+        search.connect_search_changed(move |_| {
+            state.borrow().apply_filter();
+        });
+    }
 }
 
 fn submit_composer(state: &Rc<RefCell<AppState>>) {
@@ -353,7 +368,7 @@ fn nav_rail() -> gtk::Box {
     brand.append(&brand_mark());
     rail.append(&brand);
 
-    rail.append(&rail_button("mail-message-new-symbolic", "แชท", true));
+    rail.append(&rail_button("message-new-symbolic", "แชท", true));
     rail.append(&rail_button("system-users-symbolic", "เพื่อน", false));
     rail.append(&rail_button("starred-symbolic", "OpenChat", false));
     rail.append(&rail_button("call-start-symbolic", "โทร", false));
@@ -362,22 +377,17 @@ fn nav_rail() -> gtk::Box {
     spacer.set_vexpand(true);
     rail.append(&spacer);
 
-    rail.append(&rail_button("mail-unread-symbolic", "ยังไม่อ่าน", false));
+    rail.append(&rail_button("notifications-symbolic", "ยังไม่อ่าน", false));
     rail.append(&rail_button("emblem-system-symbolic", "ตั้งค่า", false));
     rail
 }
 
 fn rail_button(icon: &str, label: &str, active: bool) -> gtk::Button {
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    content.set_halign(gtk::Align::Center);
     let image = gtk::Image::from_icon_name(icon);
     image.set_pixel_size(21);
-    let text = gtk::Label::new(Some(label));
-    text.add_css_class("rail-label");
-    content.append(&image);
-    content.append(&text);
-    let button = gtk::Button::builder().child(&content).build();
+    let button = gtk::Button::builder().child(&image).build();
     button.add_css_class("rail-button");
+    button.set_size_request(44, 44);
     if active {
         button.add_css_class("active");
     }
@@ -385,19 +395,24 @@ fn rail_button(icon: &str, label: &str, active: bool) -> gtk::Button {
     button
 }
 
-fn brand_mark() -> gtk::Box {
-    let brand = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    brand.add_css_class("brand-mark");
-    brand.set_size_request(38, 38);
+fn brand_logo(size: i32) -> gtk::Widget {
     let bytes = glib::Bytes::from_static(include_bytes!("../resources/liney-logo.png"));
     match gdk::Texture::from_bytes(&bytes) {
         Ok(texture) => {
             let image = gtk::Image::from_paintable(Some(&texture));
-            image.set_pixel_size(38);
-            brand.append(&image);
+            image.set_pixel_size(size);
+            image.set_size_request(size, size);
+            image.upcast()
         }
-        Err(_) => brand.append(&avatar("L", "avatar-c2", 38)),
+        Err(_) => avatar("L", "avatar-c2", size).upcast(),
     }
+}
+
+fn brand_mark() -> gtk::Box {
+    let brand = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    brand.add_css_class("brand-mark");
+    brand.set_size_request(42, 42);
+    brand.append(&brand_logo(42));
     brand
 }
 
@@ -428,10 +443,7 @@ fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     top.append(&new_chat);
     header.append(&top);
 
-    let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("ค้นหาแชตหรือเพื่อน"));
-    search.add_css_class("search-entry");
-    header.append(&search);
+    header.append(&state.borrow().search);
 
     let filters = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     filters.add_css_class("filter-row");
@@ -569,10 +581,13 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             select_chat_row(state, current.as_deref());
         }
         CoreEvent::AvatarReady { chat_id, path } => {
-            if let Ok(texture) = gdk::Texture::from_filename(&path) {
+            if let Ok(source) = Pixbuf::from_file(&path)
+                && let Some(pixbuf) =
+                    source.scale_simple(96, 96, gtk::gdk_pixbuf::InterpType::Bilinear)
+            {
                 let current = {
                     let mut state = state.borrow_mut();
-                    state.avatars.insert(chat_id, texture);
+                    state.avatars.insert(chat_id, pixbuf);
                     let chats = state.chats.clone();
                     state.set_chat_rows(&chats);
                     state.current_chat.clone()
@@ -701,6 +716,27 @@ impl AppState {
         }
         self.list_stack
             .set_visible_child_name(if chats.is_empty() { "empty" } else { "list" });
+        self.apply_filter();
+    }
+
+    fn apply_filter(&self) {
+        let query = self.search.text().to_lowercase();
+        let mut index = 0;
+        while let Some(row) = self.list.row_at_index(index) {
+            let id = row.widget_name();
+            let visible = self
+                .chats
+                .iter()
+                .find(|chat| chat.id == id)
+                .map(|chat| {
+                    query.is_empty()
+                        || chat.name.to_lowercase().contains(&query)
+                        || chat.preview.to_lowercase().contains(&query)
+                })
+                .unwrap_or(true);
+            row.set_visible(visible);
+            index += 1;
+        }
     }
 
     fn set_conversation(&self, chat: &Chat) {
@@ -710,15 +746,44 @@ impl AppState {
         self.header_slot
             .append(&chat_avatar(chat, &self.avatars, 40));
         self.header_name.set_text(&chat.name);
-        self.header_status.set_text(match chat.kind {
-            ChatKind::Dm => "แชทส่วนตัว · LINE",
-            ChatKind::Group => "กลุ่ม · LINE",
-            ChatKind::OpenChat => "OpenChat",
-        });
+        self.header_status
+            .set_text(if chat.name.eq_ignore_ascii_case("LINE") {
+                "บัญชีทางการ · LINE"
+            } else {
+                match chat.kind {
+                    ChatKind::Dm => "แชทส่วนตัว · LINE",
+                    ChatKind::Group => "กลุ่ม · LINE",
+                    ChatKind::OpenChat => "OpenChat",
+                }
+            });
         self.composer
             .set_placeholder_text(Some(&format!("ส่งข้อความถึง {}", chat.name)));
         self.composer.set_sensitive(self.authenticated);
         self.send_button.set_sensitive(self.authenticated);
+    }
+
+    fn show_empty_conversation(&self) {
+        while let Some(child) = self.messages.first_child() {
+            self.messages.remove(&child);
+        }
+        let empty = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        empty.add_css_class("empty-conversation");
+        empty.set_halign(gtk::Align::Center);
+        empty.set_valign(gtk::Align::Center);
+        empty.set_vexpand(true);
+        empty.set_margin_top(120);
+        let logo = brand_logo(64);
+        logo.add_css_class("empty-logo");
+        empty.append(&logo);
+        let title = gtk::Label::new(Some("ยังไม่มีข้อความ"));
+        title.add_css_class("empty-title");
+        empty.append(&title);
+        let detail = gtk::Label::new(Some("ข้อความจะแสดงที่นี่เมื่อมีประวัติการสนทนา"));
+        detail.add_css_class("empty-detail");
+        detail.set_wrap(true);
+        detail.set_justify(gtk::Justification::Center);
+        empty.append(&detail);
+        self.messages.append(&empty);
     }
 
     fn clear_messages(&self, placeholder: &str) {
@@ -737,7 +802,7 @@ impl AppState {
     fn set_messages(&self, messages: &[Message]) {
         self.clear_messages("");
         if messages.is_empty() {
-            self.clear_messages("ยังไม่มีข้อความในแคช");
+            self.show_empty_conversation();
             return;
         }
         let show_sender = self
@@ -767,7 +832,7 @@ impl AppState {
     }
 }
 
-fn chat_row(chat: &Chat, avatars: &HashMap<String, gdk::Texture>) -> gtk::ListBoxRow {
+fn chat_row(chat: &Chat, avatars: &HashMap<String, Pixbuf>) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     row.set_activatable(true);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -785,6 +850,11 @@ fn chat_row(chat: &Chat, avatars: &HashMap<String, gdk::Texture>) -> gtk::ListBo
     let time = gtk::Label::new(Some(&format_chat_time(chat.last_message_time)));
     time.add_css_class("chat-time");
     top.append(&name);
+    if chat.name.eq_ignore_ascii_case("LINE") {
+        let badge = gtk::Label::new(Some("บอท"));
+        badge.add_css_class("chat-bot-badge");
+        top.append(&badge);
+    }
     top.append(&time);
     copy.append(&top);
 
@@ -814,7 +884,7 @@ fn message_row(
     message: &Message,
     show_sender: bool,
     core: Rc<CoreHandle>,
-    avatars: &HashMap<String, gdk::Texture>,
+    avatars: &HashMap<String, Pixbuf>,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     row.add_css_class("message-row");
@@ -849,6 +919,8 @@ fn message_row(
     let bubble = gtk::Label::new(Some(&message_text(message)));
     bubble.add_css_class("bubble");
     bubble.set_wrap(true);
+    bubble.set_wrap_mode(pango::WrapMode::WordChar);
+    bubble.set_max_width_chars(60);
     bubble.set_xalign(0.0);
     bubble.set_selectable(true);
     cluster.append(&bubble);
@@ -921,9 +993,9 @@ fn avatar(initials: &str, color: &str, size: i32) -> gtk::Box {
     avatar
 }
 
-fn chat_avatar(chat: &Chat, avatars: &HashMap<String, gdk::Texture>, size: i32) -> gtk::Widget {
-    if let Some(texture) = avatars.get(&chat.id) {
-        return photo_avatar(texture, size);
+fn chat_avatar(chat: &Chat, avatars: &HashMap<String, Pixbuf>, size: i32) -> gtk::Widget {
+    if let Some(pixbuf) = avatars.get(&chat.id) {
+        return photo_avatar(pixbuf, size);
     }
     avatar(&initials_for(&chat.name), color_for(&chat.id), size).upcast()
 }
@@ -931,25 +1003,38 @@ fn chat_avatar(chat: &Chat, avatars: &HashMap<String, gdk::Texture>, size: i32) 
 fn sender_avatar(
     sender_id: &str,
     sender_name: &str,
-    avatars: &HashMap<String, gdk::Texture>,
+    avatars: &HashMap<String, Pixbuf>,
     size: i32,
 ) -> gtk::Widget {
-    if let Some(texture) = avatars.get(sender_id) {
-        return photo_avatar(texture, size);
+    if let Some(pixbuf) = avatars.get(sender_id) {
+        return photo_avatar(pixbuf, size);
     }
     avatar(&initials_for(sender_name), color_for(sender_id), size).upcast()
 }
 
-fn photo_avatar(texture: &gdk::Texture, size: i32) -> gtk::Widget {
-    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    frame.set_size_request(size, size);
-    frame.set_overflow(gtk::Overflow::Hidden);
-    frame.add_css_class("avatar-photo");
-    let image = gtk::Image::from_paintable(Some(texture));
-    image.set_pixel_size(size);
-    image.set_size_request(size, size);
-    frame.append(&image);
-    frame.upcast()
+fn photo_avatar(pixbuf: &Pixbuf, size: i32) -> gtk::Widget {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(size);
+    area.set_content_height(size);
+    area.set_size_request(size, size);
+    area.add_css_class("avatar-photo");
+    let pixbuf = pixbuf.clone();
+    area.set_draw_func(move |_, cr, width, height| {
+        let side = width.min(height) as f64;
+        let radius = side / 2.0;
+        cr.arc(radius, radius, radius, 0.0, std::f64::consts::TAU);
+        cr.clip();
+        let w = pixbuf.width().max(1) as f64;
+        let h = pixbuf.height().max(1) as f64;
+        let scale = side / w.min(h);
+        let dx = (side - w * scale) / 2.0;
+        let dy = (side - h * scale) / 2.0;
+        cr.translate(dx, dy);
+        cr.scale(scale, scale);
+        cr.set_source_pixbuf(&pixbuf, 0.0, 0.0);
+        let _ = cr.paint();
+    });
+    area.upcast()
 }
 
 fn initials_for(name: &str) -> String {
