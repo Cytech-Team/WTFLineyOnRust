@@ -7,11 +7,47 @@ pub enum ChatKind {
     OpenChat,
 }
 
+impl ChatKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChatKind::Dm => "dm",
+            ChatKind::Group => "group",
+            ChatKind::OpenChat => "openchat",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "group" => ChatKind::Group,
+            "openchat" => ChatKind::OpenChat,
+            _ => ChatKind::Dm,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryState {
     Available,
     New,
     Unavailable,
+}
+
+impl HistoryState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HistoryState::Available => "available",
+            HistoryState::New => "new",
+            HistoryState::Unavailable => "unavailable",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "new" => HistoryState::New,
+            "unavailable" => HistoryState::Unavailable,
+            _ => HistoryState::Available,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +69,8 @@ pub struct Message {
     pub sender_id: Option<String>,
     pub sender_name: Option<String>,
     pub text: String,
-    pub content_type: u32,
+    /// line-rs `ContentType` name, e.g. `NONE`, `IMAGE`, `STICKER`.
+    pub content_type: String,
     pub created_time: i64,
     pub is_mine: bool,
     pub sent: bool,

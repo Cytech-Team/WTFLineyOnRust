@@ -4,3 +4,4 @@
 /storage.json
 *.log
 .DS_Store
+.superpowers/
