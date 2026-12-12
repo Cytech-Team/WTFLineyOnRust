@@ -1,7 +1,9 @@
 # WTF Liney on Rust — Architecture
 
-Status: M0. The pure Rust GTK4/libadwaita shell renders the Liney layout with
-mock data. The engine and persistence layers exist as crate skeletons.
+Status: M1. The pure Rust GTK4/libadwaita shell renders cached chats and
+messages, QR login is wired through line-rs, and the SQLite cache is the
+first paint. Send/receive, outbox reconciliation and the remaining screens
+are M2.
 
 ## Decision: pure Rust GTK rewrite
 
@@ -44,11 +46,12 @@ M0 establishes the layout, palette and widget vocabulary.
 
 ### `liney-gtk` (product)
 
-- `main.rs`: application, CSS provider, window, navigation rail, chat list,
-  conversation, composer.
-- `mock.rs`: temporary rows shaped like the final DTOs.
-- Next: `login`, `chat_list`, `conversation`, `settings` modules; GTK
-  `ListStore` models fed by `liney-core`; virtualized message list.
+- `main.rs`: application, CSS provider, window, navigation rail, QR login,
+  chat list, conversation and composer.
+- Qt-free and webview-free. The GTK thread owns widgets; a core runtime
+  thread owns line-rs and SQLite and communicates through commands/events.
+- Next: send/receive, outbox UI, settings, virtualized message list for very
+  large histories.
 - The design language lives in `resources/style.css`: dark surfaces
   (`#101318`/`#15191f`/`#1b2026`), green accent `#20c96e`, 12-16px radii,
   10-23px type scale.
@@ -56,7 +59,9 @@ M0 establishes the layout, palette and widget vocabulary.
 ### `liney-core`
 
 - `paths`: XDG directories, 0700 permissions, never Liney's data dir.
-- `session`: line-rs `Device`, `FileStorage`, QR/email login, restore.
+- `session`: line-rs `Device`, `FileStorage`, QR login, refresh-token restore.
+- `runtime`: dedicated Tokio thread, command/event bridge, cache-first startup.
+- `line_api`: message-box chat listing, group/friend resolution, message fetch.
 - `storage`: SQLite schema/migrations (accounts, chats, messages, outbox,
   media_cache, sync_state).
 - `sync`: push health, polling fallback, delta sync, read state.
@@ -85,10 +90,10 @@ M0 establishes the layout, palette and widget vocabulary.
 
 ## Porting milestones
 
-- **M0 (this commit):** GTK shell, palette, chat list, conversation, composer,
-  mock data, CSS.
-- **M1:** login via line-rs + cached chat list + message list from SQLite.
-- **M2:** send/receive, outbox, read state, delta sync.
+- **M0:** GTK shell, palette, chat list, conversation, composer, mock data.
+- **M1 (this commit):** QR login via line-rs, cache-first chat list and
+  read-only message history from SQLite, real branding.
+- **M2:** send/receive, outbox, read state, delta sync and push.
 - **M3:** LEGY push, polling fallback, media/stickers, notifications.
 - **M4:** settings, packaging (Flatpak first), release CI.
 
