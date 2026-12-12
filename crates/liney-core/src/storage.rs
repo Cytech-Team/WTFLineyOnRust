@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, params};
 
 use crate::error::Result;
-use crate::models::{Chat, ChatKind, HistoryState, Message};
+use crate::models::{Chat, ChatKind, HistoryState, Message, OutboxItem, OutboxState};
 
 /// SQLite is the local source of truth for the UI. The schema mirrors the
 /// cache-first rules used by Liney but contains only what this client renders.
@@ -55,6 +55,7 @@ impl Database {
               created_time INTEGER NOT NULL,
               is_mine INTEGER NOT NULL DEFAULT 0,
               sent INTEGER NOT NULL DEFAULT 1,
+              failed INTEGER NOT NULL DEFAULT 0,
               raw_json TEXT,
               updated_at INTEGER NOT NULL,
               PRIMARY KEY (account_id, chat_id, id)
@@ -89,9 +90,19 @@ impl Database {
               updated_at INTEGER NOT NULL,
               PRIMARY KEY (account_id, key)
             );
-            PRAGMA user_version = 1;
+            PRAGMA user_version = 2;
             "#,
         )?;
+        // M1 databases predate failed delivery tracking.
+        let mut stmt = self.conn.prepare("PRAGMA table_info(messages)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !columns.iter().any(|column| column == "failed") {
+            self.conn.execute_batch(
+                "ALTER TABLE messages ADD COLUMN failed INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         Ok(())
     }
 
@@ -194,8 +205,8 @@ impl Database {
                 r#"
                 INSERT INTO messages (
                   account_id, chat_id, id, sender_id, sender_name, text,
-                  content_type, created_time, is_mine, sent, raw_json, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
+                  content_type, created_time, is_mine, sent, failed, raw_json, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12)
                 ON CONFLICT(account_id, chat_id, id) DO UPDATE SET
                   sender_id = excluded.sender_id,
                   sender_name = excluded.sender_name,
@@ -204,6 +215,7 @@ impl Database {
                   created_time = excluded.created_time,
                   is_mine = excluded.is_mine,
                   sent = excluded.sent,
+                  failed = excluded.failed,
                   updated_at = excluded.updated_at
                 "#,
             )?;
@@ -220,6 +232,7 @@ impl Database {
                     message.created_time,
                     i64::from(message.is_mine),
                     i64::from(message.sent),
+                    i64::from(message.failed),
                     now,
                 ])?;
             }
@@ -237,7 +250,7 @@ impl Database {
     ) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, sender_id, sender_name, text, content_type, created_time, is_mine, sent
+            SELECT id, sender_id, sender_name, text, content_type, created_time, is_mine, sent, failed
             FROM messages
             WHERE account_id = ?1 AND chat_id = ?2
             ORDER BY created_time DESC, id DESC
@@ -255,11 +268,194 @@ impl Database {
                 created_time: row.get(5)?,
                 is_mine: row.get::<_, i64>(6)? != 0,
                 sent: row.get::<_, i64>(7)? != 0,
+                failed: row.get::<_, i64>(8)? != 0,
             })
         })?;
         let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         messages.reverse();
         Ok(messages)
+    }
+
+    pub fn load_message(
+        &self,
+        account_id: &str,
+        chat_id: &str,
+        id: &str,
+    ) -> Result<Option<Message>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, sender_id, sender_name, text, content_type, created_time, is_mine, sent, failed
+            FROM messages
+            WHERE account_id = ?1 AND chat_id = ?2 AND id = ?3
+            "#,
+        )?;
+        let mut rows = stmt.query(params![account_id, chat_id, id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(Message {
+            id: row.get(0)?,
+            chat_id: chat_id.to_string(),
+            sender_id: row.get(1)?,
+            sender_name: row.get(2)?,
+            text: row.get(3)?,
+            content_type: row.get(4)?,
+            created_time: row.get(5)?,
+            is_mine: row.get::<_, i64>(6)? != 0,
+            sent: row.get::<_, i64>(7)? != 0,
+            failed: row.get::<_, i64>(8)? != 0,
+        }))
+    }
+
+    pub fn delete_message(&self, account_id: &str, chat_id: &str, id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM messages WHERE account_id = ?1 AND chat_id = ?2 AND id = ?3",
+            params![account_id, chat_id, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_chat(&self, account_id: &str, chat_id: &str) -> Result<Option<Chat>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT chat_id, kind, name, avatar_url, preview, unread,
+                   last_message_time, history_state
+            FROM chats
+            WHERE account_id = ?1 AND chat_id = ?2
+            "#,
+        )?;
+        let mut rows = stmt.query(params![account_id, chat_id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(Chat {
+            id: row.get(0)?,
+            kind: ChatKind::parse(&row.get::<_, String>(1)?),
+            name: row.get(2)?,
+            avatar_url: row.get(3)?,
+            preview: row.get(4)?,
+            unread: row.get::<_, i64>(5)?.max(0) as u32,
+            last_message_time: row.get(6)?,
+            history_state: HistoryState::parse(&row.get::<_, String>(7)?),
+        }))
+    }
+
+    pub fn update_chat_preview(
+        &self,
+        account_id: &str,
+        chat_id: &str,
+        preview: &str,
+        last_message_time: i64,
+        unread_delta: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            r#"
+            UPDATE chats
+            SET preview = ?3,
+                last_message_time = MAX(last_message_time, ?4),
+                unread = MAX(0, unread + ?5),
+                updated_at = ?6
+            WHERE account_id = ?1 AND chat_id = ?2
+            "#,
+            params![
+                account_id,
+                chat_id,
+                preview,
+                last_message_time,
+                unread_delta,
+                now_ms(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_chat_unread(&self, account_id: &str, chat_id: &str, unread: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET unread = ?3, updated_at = ?4 WHERE account_id = ?1 AND chat_id = ?2",
+            params![account_id, chat_id, i64::from(unread), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn enqueue_outbox(&self, account_id: &str, item: &OutboxItem) -> Result<()> {
+        self.conn.execute(
+            r#"
+            INSERT INTO outbox (
+              account_id, local_id, chat_id, text, state, attempts, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(account_id, local_id) DO UPDATE SET
+              text = excluded.text,
+              state = excluded.state,
+              attempts = excluded.attempts,
+              updated_at = excluded.updated_at
+            "#,
+            params![
+                account_id,
+                item.local_id,
+                item.chat_id,
+                item.text,
+                item.state.as_str(),
+                i64::from(item.attempts),
+                item.created_at,
+                now_ms(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_outbox(&self, account_id: &str) -> Result<Vec<OutboxItem>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT local_id, chat_id, text, created_at, attempts, state
+            FROM outbox
+            WHERE account_id = ?1
+            ORDER BY created_at ASC, local_id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![account_id], |row| {
+            Ok(OutboxItem {
+                local_id: row.get(0)?,
+                chat_id: row.get(1)?,
+                text: row.get(2)?,
+                created_at: row.get(3)?,
+                attempts: row.get::<_, i64>(4)?.max(0) as u32,
+                state: OutboxState::parse(&row.get::<_, String>(5)?),
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn set_outbox_state(
+        &self,
+        account_id: &str,
+        local_id: &str,
+        state: OutboxState,
+        attempts: u32,
+    ) -> Result<()> {
+        self.conn.execute(
+            r#"
+            UPDATE outbox
+            SET state = ?3, attempts = ?4, updated_at = ?5
+            WHERE account_id = ?1 AND local_id = ?2
+            "#,
+            params![
+                account_id,
+                local_id,
+                state.as_str(),
+                i64::from(attempts),
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_outbox(&self, account_id: &str, local_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM outbox WHERE account_id = ?1 AND local_id = ?2",
+            params![account_id, local_id],
+        )?;
+        Ok(())
     }
 }
 
@@ -275,7 +471,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use crate::models::{Chat, ChatKind, HistoryState, Message};
+    use crate::models::{Chat, ChatKind, HistoryState, Message, OutboxItem, OutboxState};
 
     use super::Database;
 
@@ -313,6 +509,18 @@ mod tests {
             created_time: time,
             is_mine: false,
             sent: true,
+            failed: false,
+        }
+    }
+
+    fn outbox(local_id: &str, chat_id: &str) -> OutboxItem {
+        OutboxItem {
+            local_id: local_id.into(),
+            chat_id: chat_id.into(),
+            text: "hello".into(),
+            created_at: 10,
+            attempts: 0,
+            state: OutboxState::Queued,
         }
     }
 
@@ -382,6 +590,76 @@ mod tests {
             .expect("upsert message");
         let page = db.load_messages("u1", "c1", 10).expect("reload messages");
         assert_eq!(page.last().map(|m| m.text.as_str()), Some("edited"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn outbox_roundtrip_and_state_transitions() {
+        let (db, path) = temp_db();
+        db.enqueue_outbox("u1", &outbox("local-1", "c1"))
+            .expect("enqueue");
+        let items = db.load_outbox("u1").expect("load outbox");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].state, OutboxState::Queued);
+
+        db.set_outbox_state("u1", "local-1", OutboxState::Failed, 2)
+            .expect("state");
+        let items = db.load_outbox("u1").expect("reload outbox");
+        assert_eq!(items[0].state, OutboxState::Failed);
+        assert_eq!(items[0].attempts, 2);
+
+        db.delete_outbox("u1", "local-1").expect("delete outbox");
+        assert!(db.load_outbox("u1").expect("empty outbox").is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn loads_and_deletes_individual_messages() {
+        let (db, path) = temp_db();
+        db.upsert_messages("u1", "c1", &[message("m1", "c1", 10)])
+            .expect("insert");
+        let loaded = db
+            .load_message("u1", "c1", "m1")
+            .expect("load message")
+            .expect("message exists");
+        assert_eq!(loaded.text, "text-m1");
+
+        db.delete_message("u1", "c1", "m1").expect("delete message");
+        assert!(db.load_message("u1", "c1", "m1").expect("load").is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn updates_chat_preview_and_unread() {
+        let (db, path) = temp_db();
+        db.replace_chats("u1", &[chat("c1", ChatKind::Group, 10)])
+            .expect("seed chat");
+        db.update_chat_preview("u1", "c1", "new preview", 30, 2)
+            .expect("update preview");
+        let loaded = db.load_chat("u1", "c1").expect("load").expect("chat");
+        assert_eq!(loaded.preview, "new preview");
+        assert_eq!(loaded.last_message_time, 30);
+        assert_eq!(loaded.unread, 5);
+
+        db.set_chat_unread("u1", "c1", 0).expect("clear unread");
+        let loaded = db.load_chat("u1", "c1").expect("load").expect("chat");
+        assert_eq!(loaded.unread, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn persists_failed_delivery_state() {
+        let (db, path) = temp_db();
+        let mut failed = message("local-1", "c1", 10);
+        failed.sent = false;
+        failed.failed = true;
+        db.upsert_messages("u1", "c1", &[failed]).expect("insert");
+        let loaded = db
+            .load_message("u1", "c1", "local-1")
+            .expect("load")
+            .expect("message");
+        assert!(!loaded.sent);
+        assert!(loaded.failed);
         let _ = std::fs::remove_file(path);
     }
 }

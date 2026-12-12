@@ -180,6 +180,7 @@ pub fn messages_from_talk(chat_id: &str, messages: &[TalkMessage], my_mid: &str)
                     .unwrap_or(0),
                 is_mine: sender == my_mid,
                 sent: true,
+                failed: false,
             }
         })
         .collect();
