@@ -1,0 +1,19 @@
+[package]
+name = "liney-core"
+version = "0.1.0"
+description = "Core runtime for the separate Rust-native Liney experiment"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+line-rs = { git = "https://github.com/softnetics/line-rs", rev = "884203cb747193d83b476460a7a3a5e611f197bb" }
+anyhow.workspace = true
+async-channel.workspace = true
+directories.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
