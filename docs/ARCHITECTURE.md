@@ -1,9 +1,10 @@
 # WTF Liney on Rust — Architecture
 
-Status: M1. The pure Rust GTK4/libadwaita shell renders cached chats and
-messages, QR login is wired through line-rs, and the SQLite cache is the
-first paint. Send/receive, outbox reconciliation and the remaining screens
-are M2.
+Status: M2 implementation. The pure Rust GTK4/libadwaita shell renders cached
+chats and messages, QR login is wired through line-rs, and the SQLite cache is
+the first paint. Sending is outbox-first with retry, polling listen receives
+new messages, and opening a chat marks it read. Live account verification and
+LEGY push are next.
 
 ## Decision: pure Rust GTK rewrite
 
@@ -61,7 +62,7 @@ M0 establishes the layout, palette and widget vocabulary.
 - `paths`: XDG directories, 0700 permissions, never Liney's data dir.
 - `session`: line-rs `Device`, `FileStorage`, QR login, refresh-token restore.
 - `runtime`: dedicated Tokio thread, command/event bridge, cache-first startup.
-- `line_api`: message-box chat listing, group/friend resolution, message fetch.
+- `line_api`: message-box chat listing, group/friend resolution, message fetch and send mapping.
 - `storage`: SQLite schema/migrations (accounts, chats, messages, outbox,
   media_cache, sync_state).
 - `sync`: push health, polling fallback, delta sync, read state.
@@ -93,7 +94,8 @@ M0 establishes the layout, palette and widget vocabulary.
 - **M0:** GTK shell, palette, chat list, conversation, composer, mock data.
 - **M1 (this commit):** QR login via line-rs, cache-first chat list and
   read-only message history from SQLite, real branding.
-- **M2:** send/receive, outbox, read state, delta sync and push.
+- **M2 (this branch):** send/receive, outbox retries, read state and polling
+  delta sync. LEGY push and the composer's richer inputs are M3.
 - **M3:** LEGY push, polling fallback, media/stickers, notifications.
 - **M4:** settings, packaging (Flatpak first), release CI.
 
