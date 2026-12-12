@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use line_rs::client::{ClientEvent, ListenOptions, MessageInput};
@@ -212,7 +213,8 @@ impl State {
                 let account = client.mid().unwrap_or_default();
                 if !account.is_empty() {
                     self.account_id = Some(account.clone());
-                    let _ = self.db.set_account(&account, &account, now_ms());
+                    let display = account_display_name(&client, &account);
+                    let _ = self.db.set_account(&account, &display, now_ms());
                 }
                 self.client = Some(client);
                 let _ = self.events.send(CoreEvent::AuthState {
@@ -549,7 +551,8 @@ impl State {
                 let account = client.mid().unwrap_or_default();
                 if !account.is_empty() {
                     self.account_id = Some(account.clone());
-                    let _ = self.db.set_account(&account, &account, now_ms());
+                    let display = account_display_name(&client, &account);
+                    let _ = self.db.set_account(&account, &display, now_ms());
                     self.events
                         .send(CoreEvent::AuthState {
                             authenticated: true,
@@ -614,6 +617,30 @@ impl State {
         });
     }
 
+    fn spawn_avatar_fetch(&self, client: &line_rs::client::Client, chats: &[crate::models::Chat]) {
+        let mut seen = HashSet::new();
+        for chat in chats.iter().take(40) {
+            let Some(url) = chat.avatar_url.clone() else {
+                continue;
+            };
+            if !seen.insert(url.clone()) {
+                continue;
+            }
+            let chat_id = chat.id.clone();
+            let paths = self.paths.clone();
+            let events = self.events.clone();
+            let http = client.base.http.clone();
+            tokio::task::spawn_local(async move {
+                if let Ok(path) = crate::avatar_cache::cache(&paths, &http, &url).await {
+                    let _ = events.send(CoreEvent::AvatarReady {
+                        chat_id,
+                        path: path.to_string_lossy().into_owned(),
+                    });
+                }
+            });
+        }
+    }
+
     async fn reload_chats(&mut self) {
         let Some(client) = self.client.clone() else {
             let _ = self.events.send(CoreEvent::LoginState {
@@ -629,6 +656,7 @@ impl State {
                     let _ = self.db.replace_chats(&account, &chats);
                     self.account_id = Some(account);
                 }
+                self.spawn_avatar_fetch(&client, &chats);
                 let _ = self.events.send(CoreEvent::ChatsChanged(chats));
             }
             Err(error) => {
@@ -694,6 +722,15 @@ pub enum LoginState {
     Required,
     Waiting,
     Failed,
+}
+
+fn account_display_name(client: &line_rs::client::Client, fallback: &str) -> String {
+    client
+        .base
+        .profile()
+        .and_then(|profile| profile["displayName"].as_str().map(str::to_string))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 fn now_ms() -> i64 {

@@ -213,3 +213,8 @@ window,
 .message-pending { color: #9aa6b2; font-size: 10px; }
 .send-button:disabled { opacity: 0.45; }
 .composer-entry:disabled { opacity: 0.6; }
+.avatar-photo { border-radius: 999px; }
+.composer { min-height: 56px; padding: 8px 10px; }
+.composer-entry { min-height: 38px; padding: 0 6px; box-shadow: none; outline: none; }
+.composer-entry:focus { box-shadow: none; }
+.send-button { min-width: 40px; min-height: 40px; padding: 0; }

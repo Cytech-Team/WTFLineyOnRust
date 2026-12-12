@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use chrono::TimeZone;
@@ -16,6 +17,11 @@ use liney_core::runtime::{CoreCommand, CoreHandle, CoreOptions, LoginState};
 const APP_ID: &str = "dev.cytechteam.wtf-liney";
 
 fn main() -> glib::ExitCode {
+    // Session JSON, SQLite WAL/SHM and temporary files must never be
+    // world-readable. GTK and line-rs create files during this process.
+    unsafe {
+        libc::umask(0o077);
+    }
     let _ = adw::init();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -63,6 +69,7 @@ struct AppState {
     auth_banner: gtk::Box,
     auth_button: gtk::Button,
     authenticated: bool,
+    avatars: HashMap<String, gdk::Texture>,
 }
 
 fn build_ui(app: &adw::Application) {
@@ -130,10 +137,16 @@ fn build_ui(app: &adw::Application) {
     composer.set_placeholder_text(Some("เลือกแชทเพื่ออ่านข้อความ"));
     composer.set_sensitive(false);
     composer.add_css_class("composer-entry");
+    composer.set_hexpand(true);
+    composer.set_valign(gtk::Align::Center);
     let send_button = gtk::Button::builder()
         .icon_name("mail-send-symbolic")
         .build();
     send_button.add_css_class("send-button");
+    send_button.set_valign(gtk::Align::Center);
+    send_button.set_halign(gtk::Align::End);
+    send_button.set_vexpand(false);
+    send_button.set_size_request(40, 40);
     send_button.set_tooltip_text(Some("ส่ง"));
     send_button.set_sensitive(false);
 
@@ -196,6 +209,7 @@ fn build_ui(app: &adw::Application) {
         auth_banner: auth_banner.clone(),
         auth_button: auth_button.clone(),
         authenticated: false,
+        avatars: HashMap::new(),
     }));
 
     connect_signals(&state);
@@ -236,9 +250,7 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
             if chat_id.is_empty() {
                 return;
             }
-            if state.borrow().current_chat.as_deref() == Some(chat_id.as_str()) {
-                return;
-            }
+            let already_current = state.borrow().current_chat.as_deref() == Some(chat_id.as_str());
             let chat = {
                 let state = state.borrow();
                 state.chats.iter().find(|chat| chat.id == chat_id).cloned()
@@ -246,11 +258,11 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
             let Some(chat) = chat else {
                 return;
             };
-            {
-                let state = state.borrow();
-                state.set_conversation(&chat);
-                state.clear_messages("กำลังโหลดข้อความ...");
+            state.borrow().set_conversation(&chat);
+            if already_current {
+                return;
             }
+            state.borrow().clear_messages("กำลังโหลดข้อความ...");
             {
                 let mut state = state.borrow_mut();
                 state.current_chat = Some(chat.id.clone());
@@ -341,7 +353,7 @@ fn nav_rail() -> gtk::Box {
     brand.append(&brand_mark());
     rail.append(&brand);
 
-    rail.append(&rail_button("chat-bubbles-symbolic", "แชท", true));
+    rail.append(&rail_button("mail-message-new-symbolic", "แชท", true));
     rail.append(&rail_button("system-users-symbolic", "เพื่อน", false));
     rail.append(&rail_button("starred-symbolic", "OpenChat", false));
     rail.append(&rail_button("call-start-symbolic", "โทร", false));
@@ -350,11 +362,7 @@ fn nav_rail() -> gtk::Box {
     spacer.set_vexpand(true);
     rail.append(&spacer);
 
-    rail.append(&rail_button(
-        "preferences-system-notifications-symbolic",
-        "ยังไม่อ่าน",
-        false,
-    ));
+    rail.append(&rail_button("mail-unread-symbolic", "ยังไม่อ่าน", false));
     rail.append(&rail_button("emblem-system-symbolic", "ตั้งค่า", false));
     rail
 }
@@ -453,8 +461,12 @@ fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
 
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     header.add_css_class("conv-header");
+    header.set_size_request(-1, 74);
+    header.set_valign(gtk::Align::Start);
+    state.borrow().header_slot.set_valign(gtk::Align::Center);
     header.append(&state.borrow().header_slot);
     let person = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    person.set_valign(gtk::Align::Center);
     person.append(&state.borrow().header_name);
     person.append(&state.borrow().header_status);
     header.append(&person);
@@ -555,6 +567,18 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
                 state.current_chat.clone()
             };
             select_chat_row(state, current.as_deref());
+        }
+        CoreEvent::AvatarReady { chat_id, path } => {
+            if let Ok(texture) = gdk::Texture::from_filename(&path) {
+                let current = {
+                    let mut state = state.borrow_mut();
+                    state.avatars.insert(chat_id, texture);
+                    let chats = state.chats.clone();
+                    state.set_chat_rows(&chats);
+                    state.current_chat.clone()
+                };
+                select_chat_row(state, current.as_deref());
+            }
         }
         CoreEvent::ChatUpdated(chat) => {
             let current = {
@@ -671,7 +695,7 @@ impl AppState {
     fn set_chat_rows(&self, chats: &[Chat]) {
         self.list.remove_all();
         for chat in chats {
-            let row = chat_row(chat);
+            let row = chat_row(chat, &self.avatars);
             row.set_widget_name(&chat.id);
             self.list.append(&row);
         }
@@ -684,7 +708,7 @@ impl AppState {
             self.header_slot.remove(&child);
         }
         self.header_slot
-            .append(&avatar(&initials_for(&chat.name), color_for(&chat.id), 40));
+            .append(&chat_avatar(chat, &self.avatars, 40));
         self.header_name.set_text(&chat.name);
         self.header_status.set_text(match chat.kind {
             ChatKind::Dm => "แชทส่วนตัว · LINE",
@@ -732,19 +756,23 @@ impl AppState {
                 self.messages.append(&divider);
                 last_date = date;
             }
-            self.messages
-                .append(&message_row(message, show_sender, self.core.clone()));
+            self.messages.append(&message_row(
+                message,
+                show_sender,
+                self.core.clone(),
+                &self.avatars,
+            ));
         }
         scroll_to_bottom(&self.messages_scroller);
     }
 }
 
-fn chat_row(chat: &Chat) -> gtk::ListBoxRow {
+fn chat_row(chat: &Chat, avatars: &HashMap<String, gdk::Texture>) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     row.set_activatable(true);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     content.add_css_class("chat-row");
-    content.append(&avatar(&initials_for(&chat.name), color_for(&chat.id), 42));
+    content.append(&chat_avatar(chat, avatars, 42));
 
     let copy = gtk::Box::new(gtk::Orientation::Vertical, 4);
     copy.set_hexpand(true);
@@ -782,7 +810,12 @@ fn chat_row(chat: &Chat) -> gtk::ListBoxRow {
     row
 }
 
-fn message_row(message: &Message, show_sender: bool, core: Rc<CoreHandle>) -> gtk::Box {
+fn message_row(
+    message: &Message,
+    show_sender: bool,
+    core: Rc<CoreHandle>,
+    avatars: &HashMap<String, gdk::Texture>,
+) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     row.add_css_class("message-row");
     if message.is_mine {
@@ -795,7 +828,12 @@ fn message_row(message: &Message, show_sender: bool, core: Rc<CoreHandle>) -> gt
         .or_else(|| message.sender_id.clone())
         .unwrap_or_default();
     if !message.is_mine {
-        row.append(&avatar(&initials_for(&sender), color_for(&sender), 30));
+        row.append(&sender_avatar(
+            message.sender_id.as_deref().unwrap_or(""),
+            &sender,
+            avatars,
+            30,
+        ));
     }
     let cluster = gtk::Box::new(gtk::Orientation::Vertical, 4);
     cluster.add_css_class("message-cluster");
@@ -844,8 +882,12 @@ fn message_row(message: &Message, show_sender: bool, core: Rc<CoreHandle>) -> gt
 }
 
 fn message_text(message: &Message) -> String {
-    if !message.text.trim().is_empty() {
-        return message.text.clone();
+    let text = message.text.trim();
+    if text.starts_with("Call History") {
+        return "ประวัติการโทร".into();
+    }
+    if !text.is_empty() {
+        return text.to_string();
     }
     match message.content_type.as_str() {
         "IMAGE" => "รูปภาพ".into(),
@@ -877,6 +919,37 @@ fn avatar(initials: &str, color: &str, size: i32) -> gtk::Box {
     label.add_css_class("avatar-initials");
     avatar.append(&label);
     avatar
+}
+
+fn chat_avatar(chat: &Chat, avatars: &HashMap<String, gdk::Texture>, size: i32) -> gtk::Widget {
+    if let Some(texture) = avatars.get(&chat.id) {
+        return photo_avatar(texture, size);
+    }
+    avatar(&initials_for(&chat.name), color_for(&chat.id), size).upcast()
+}
+
+fn sender_avatar(
+    sender_id: &str,
+    sender_name: &str,
+    avatars: &HashMap<String, gdk::Texture>,
+    size: i32,
+) -> gtk::Widget {
+    if let Some(texture) = avatars.get(sender_id) {
+        return photo_avatar(texture, size);
+    }
+    avatar(&initials_for(sender_name), color_for(sender_id), size).upcast()
+}
+
+fn photo_avatar(texture: &gdk::Texture, size: i32) -> gtk::Widget {
+    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    frame.set_size_request(size, size);
+    frame.set_overflow(gtk::Overflow::Hidden);
+    frame.add_css_class("avatar-photo");
+    let image = gtk::Image::from_paintable(Some(texture));
+    image.set_pixel_size(size);
+    image.set_size_request(size, size);
+    frame.append(&image);
+    frame.upcast()
 }
 
 fn initials_for(name: &str) -> String {

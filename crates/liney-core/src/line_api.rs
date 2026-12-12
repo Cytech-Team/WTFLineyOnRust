@@ -2,7 +2,9 @@ use std::collections::HashMap;
 
 use line_rs::Value;
 use line_rs::client::{Chat, Client, TalkMessage};
+use line_rs::request::{Parse, RequestOptions};
 use line_rs::service::talk::MessageBoxQuery;
+use line_rs::thrift::{Protocol, TType, TValue};
 
 use crate::error::Result;
 use crate::models::{Chat as ChatModel, ChatKind, HistoryState, Message};
@@ -12,6 +14,23 @@ use crate::models::{Chat as ChatModel, ChatKind, HistoryState, Message};
 pub struct ChatMeta {
     pub name: String,
     pub avatar_url: Option<String>,
+}
+
+fn profile_url(path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    if path.starts_with("https://") {
+        return Some(path.to_string());
+    }
+    if path.starts_with("http://") {
+        return None;
+    }
+    Some(format!(
+        "https://profile.line-scdn.net/{}",
+        path.trim_start_matches('/')
+    ))
 }
 
 pub fn chat_kind(mid: &str) -> ChatKind {
@@ -27,9 +46,9 @@ pub fn preview_for(message: Option<&Value>) -> String {
     let Some(message) = message else {
         return String::new();
     };
-    let text = message["text"].as_str().unwrap_or("").trim();
+    let text = humanize_preview(message["text"].as_str().unwrap_or(""));
     if !text.is_empty() {
-        return text.to_string();
+        return text;
     }
     match message["contentType"].as_str().unwrap_or("NONE") {
         "IMAGE" => "รูปภาพ".into(),
@@ -44,11 +63,20 @@ pub fn preview_for(message: Option<&Value>) -> String {
     }
 }
 
+fn humanize_preview(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("Call History") {
+        "ประวัติการโทร".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// A short preview for a cached or live message.
 pub fn preview_for_message(message: &Message) -> String {
-    let text = message.text.trim();
+    let text = humanize_preview(&message.text);
     if !text.is_empty() {
-        return text.to_string();
+        return text;
     }
     match message.content_type.as_str() {
         "IMAGE" => "รูปภาพ".into(),
@@ -72,6 +100,11 @@ pub fn chat_from_box(raw: &Value, names: &HashMap<String, ChatMeta>) -> Option<C
         .as_list()
         .and_then(|messages| messages.first());
     let meta = names.get(&id);
+    let fallback = match chat_kind(&id) {
+        ChatKind::Dm => "แชทส่วนตัว",
+        ChatKind::Group => "กลุ่ม",
+        ChatKind::OpenChat => "OpenChat",
+    };
     let time = last
         .and_then(|message| message["createdTime"].as_i64())
         .or_else(|| raw["lastDeliveredMessageId"]["deliveredTime"].as_i64())
@@ -80,8 +113,8 @@ pub fn chat_from_box(raw: &Value, names: &HashMap<String, ChatMeta>) -> Option<C
         kind: chat_kind(&id),
         name: meta
             .map(|meta| meta.name.clone())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| id.clone()),
+            .filter(|name| !name.is_empty() && name != &id)
+            .unwrap_or_else(|| fallback.to_string()),
         avatar_url: meta.and_then(|meta| meta.avatar_url.clone()),
         preview: preview_for(last),
         unread: raw["unreadCount"].as_i64().unwrap_or(0).max(0) as u32,
@@ -94,24 +127,80 @@ pub fn chat_from_box(raw: &Value, names: &HashMap<String, ChatMeta>) -> Option<C
 fn group_meta(chat: &Chat) -> ChatMeta {
     ChatMeta {
         name: chat.name().to_string(),
-        avatar_url: chat.raw["picturePath"].as_str().map(str::to_string),
+        avatar_url: chat.raw["picturePath"].as_str().and_then(profile_url),
     }
 }
 
 fn user_meta(user: &line_rs::client::User) -> ChatMeta {
+    let contact = &user.raw["contact"];
     let name = user
         .overridden_name()
+        .or_else(|| {
+            contact["displayNameOverridden"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+        })
         .or_else(|| user.display_name())
+        .or_else(|| {
+            contact["displayName"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+        })
         .unwrap_or_else(|| user.mid())
         .to_string();
-    ChatMeta {
-        name,
-        avatar_url: user.picture_path().map(str::to_string),
-    }
+    let avatar_url = user
+        .picture_path()
+        .or_else(|| {
+            contact["picturePath"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+        })
+        .and_then(profile_url);
+    ChatMeta { name, avatar_url }
 }
 
 /// Fetch every active chat box, resolving group and friend names. Failures to
 /// resolve one name fall back to the mid; they never hide the chat.
+
+/// Resolve arbitrary user mids through getContactsV2, which is available on
+/// DesktopWin where getContactsV3 is not.
+async fn contacts_v2(client: &Client, mids: &[String]) -> Result<HashMap<String, ChatMeta>> {
+    if mids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let list = TValue::List(
+        TType::String,
+        mids.iter()
+            .map(|mid| TValue::string(mid.as_str()))
+            .collect(),
+    );
+    let args = vec![(1, TValue::Struct(vec![(1, list)]))];
+    let opts =
+        RequestOptions::new("/S4", Protocol::Compact).parse(Parse::Struct("GetContactsV2Response"));
+    let response = client.base.request(args, "getContactsV2", opts).await?;
+    let mut result = HashMap::new();
+    for (mid, entry) in response["contacts"].entries() {
+        let contact = &entry["contact"];
+        let name = contact["displayNameOverridden"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .or_else(|| contact["displayName"].as_str())
+            .unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let avatar_url = contact["picturePath"].as_str().and_then(profile_url);
+        result.insert(
+            mid,
+            ChatMeta {
+                name: name.to_string(),
+                avatar_url,
+            },
+        );
+    }
+    Ok(result)
+}
+
 pub async fn fetch_chats(client: &Client) -> Result<Vec<ChatModel>> {
     let page = client
         .base
@@ -135,6 +224,21 @@ pub async fn fetch_chats(client: &Client) -> Result<Vec<ChatModel>> {
         for user in users {
             names.insert(user.mid().to_string(), user_meta(&user));
         }
+    }
+
+    let unresolved_dms: Vec<String> = boxes
+        .iter()
+        .filter_map(|raw| raw["id"].as_str())
+        .filter(|id| {
+            chat_kind(id) == ChatKind::Dm
+                && !names
+                    .get(*id)
+                    .is_some_and(|meta| !meta.name.is_empty() && meta.name != *id)
+        })
+        .map(str::to_string)
+        .collect();
+    if let Ok(contacts) = contacts_v2(client, &unresolved_dms).await {
+        names.extend(contacts);
     }
 
     // Bound per-chat fallback lookups so a large account cannot turn one

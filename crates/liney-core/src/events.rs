@@ -24,6 +24,10 @@ pub enum CoreEvent {
     },
     ChatsChanged(Vec<Chat>),
     ChatUpdated(Chat),
+    AvatarReady {
+        chat_id: String,
+        path: String,
+    },
     MessagesChanged {
         chat_id: String,
         messages: Vec<Message>,

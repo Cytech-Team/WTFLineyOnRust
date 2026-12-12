@@ -4,6 +4,7 @@
 //! window and main loop; this crate owns the LINE session, SQLite cache,
 //! sync policy and outbox.
 
+pub mod avatar_cache;
 pub mod error;
 pub mod events;
 pub mod line_api;

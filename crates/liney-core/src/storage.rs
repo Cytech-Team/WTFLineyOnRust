@@ -178,10 +178,13 @@ impl Database {
             "#,
         )?;
         let rows = stmt.query_map(params![account_id], |row| {
+            let id: String = row.get(0)?;
+            let kind = ChatKind::parse(&row.get::<_, String>(1)?);
+            let stored_name: String = row.get(2)?;
             Ok(Chat {
-                id: row.get(0)?,
-                kind: ChatKind::parse(&row.get::<_, String>(1)?),
-                name: row.get(2)?,
+                name: chat_display_name(&id, kind, stored_name),
+                id,
+                kind,
                 avatar_url: row.get(3)?,
                 preview: row.get(4)?,
                 unread: row.get::<_, i64>(5)?.max(0) as u32,
@@ -328,10 +331,13 @@ impl Database {
         let Some(row) = rows.next()? else {
             return Ok(None);
         };
+        let id: String = row.get(0)?;
+        let kind = ChatKind::parse(&row.get::<_, String>(1)?);
+        let stored_name: String = row.get(2)?;
         Ok(Some(Chat {
-            id: row.get(0)?,
-            kind: ChatKind::parse(&row.get::<_, String>(1)?),
-            name: row.get(2)?,
+            name: chat_display_name(&id, kind, stored_name),
+            id,
+            kind,
             avatar_url: row.get(3)?,
             preview: row.get(4)?,
             unread: row.get::<_, i64>(5)?.max(0) as u32,
@@ -457,6 +463,18 @@ impl Database {
         )?;
         Ok(())
     }
+}
+
+fn chat_display_name(id: &str, kind: ChatKind, stored: String) -> String {
+    if !stored.is_empty() && stored != id {
+        return stored;
+    }
+    match kind {
+        ChatKind::Dm => "แชทส่วนตัว",
+        ChatKind::Group => "กลุ่ม",
+        ChatKind::OpenChat => "OpenChat",
+    }
+    .to_string()
 }
 
 fn now_ms() -> i64 {
