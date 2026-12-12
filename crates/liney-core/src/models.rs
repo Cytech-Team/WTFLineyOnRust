@@ -16,7 +16,7 @@ impl ChatKind {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
+    pub fn parse(value: &str) -> Self {
         match value {
             "group" => ChatKind::Group,
             "openchat" => ChatKind::OpenChat,
@@ -41,7 +41,7 @@ impl HistoryState {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
+    pub fn parse(value: &str) -> Self {
         match value {
             "new" => HistoryState::New,
             "unavailable" => HistoryState::Unavailable,

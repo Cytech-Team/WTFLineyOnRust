@@ -169,13 +169,13 @@ impl Database {
         let rows = stmt.query_map(params![account_id], |row| {
             Ok(Chat {
                 id: row.get(0)?,
-                kind: ChatKind::from_str(&row.get::<_, String>(1)?),
+                kind: ChatKind::parse(&row.get::<_, String>(1)?),
                 name: row.get(2)?,
                 avatar_url: row.get(3)?,
                 preview: row.get(4)?,
                 unread: row.get::<_, i64>(5)?.max(0) as u32,
                 last_message_time: row.get(6)?,
-                history_state: HistoryState::from_str(&row.get::<_, String>(7)?),
+                history_state: HistoryState::parse(&row.get::<_, String>(7)?),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()

@@ -15,6 +15,15 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
+    /// Explicit roots, used by tests and embedders.
+    pub fn new(data: PathBuf, config: PathBuf, cache: PathBuf) -> Self {
+        Self {
+            data,
+            config,
+            cache,
+        }
+    }
+
     pub fn discover() -> Result<Self> {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
