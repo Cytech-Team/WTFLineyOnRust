@@ -23,6 +23,7 @@ pub enum CoreEvent {
         code: String,
     },
     ChatsChanged(Vec<Chat>),
+    ChatUpdated(Chat),
     MessagesChanged {
         chat_id: String,
         messages: Vec<Message>,

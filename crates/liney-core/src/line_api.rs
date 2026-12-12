@@ -44,6 +44,25 @@ pub fn preview_for(message: Option<&Value>) -> String {
     }
 }
 
+/// A short preview for a cached or live message.
+pub fn preview_for_message(message: &Message) -> String {
+    let text = message.text.trim();
+    if !text.is_empty() {
+        return text.to_string();
+    }
+    match message.content_type.as_str() {
+        "IMAGE" => "รูปภาพ".into(),
+        "VIDEO" => "วิดีโอ".into(),
+        "AUDIO" => "เสียง".into(),
+        "FILE" => "ไฟล์".into(),
+        "STICKER" => "สติกเกอร์".into(),
+        "CONTACT" => "ผู้ติดต่อ".into(),
+        "LOCATION" => "ตำแหน่ง".into(),
+        "FLEX" => "การ์ด".into(),
+        _ => "ข้อความ".into(),
+    }
+}
+
 pub fn chat_from_box(raw: &Value, names: &HashMap<String, ChatMeta>) -> Option<ChatModel> {
     let id = raw["id"].as_str()?.to_string();
     if id.is_empty() {
