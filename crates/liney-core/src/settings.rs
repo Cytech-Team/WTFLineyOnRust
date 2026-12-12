@@ -7,8 +7,17 @@ pub struct Settings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Theme { System, Light, Dark }
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
 
 impl Default for Settings {
-    fn default() -> Self { Self { theme: Theme::System, default_device_id: None } }
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            default_device_id: None,
+        }
+    }
 }

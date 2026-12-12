@@ -50,7 +50,10 @@ fn build_ui(app: &adw::Application) {
     content.append(&subtitle);
     content.append(&sign_in);
 
-    let clamp = adw::Clamp::builder().maximum_size(560).child(&content).build();
+    let clamp = adw::Clamp::builder()
+        .maximum_size(560)
+        .child(&content)
+        .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&clamp));

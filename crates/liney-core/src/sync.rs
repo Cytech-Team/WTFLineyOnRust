@@ -10,6 +10,9 @@ pub struct SyncPolicy {
 
 impl Default for SyncPolicy {
     fn default() -> Self {
-        Self { polling_interval_ms: 30_000, full_sync_on_startup: false }
+        Self {
+            polling_interval_ms: 30_000,
+            full_sync_on_startup: false,
+        }
     }
 }

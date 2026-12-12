@@ -16,7 +16,9 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn discover() -> Result<Self> {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
         let data_home = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/share"));
@@ -33,13 +35,25 @@ impl AppPaths {
         })
     }
 
-    pub fn data(&self) -> &Path { &self.data }
-    pub fn config(&self) -> &Path { &self.config }
-    pub fn cache(&self) -> &Path { &self.cache }
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+    pub fn config(&self) -> &Path {
+        &self.config
+    }
+    pub fn cache(&self) -> &Path {
+        &self.cache
+    }
 
-    pub fn database_file(&self) -> PathBuf { self.data.join("liney.sqlite3") }
-    pub fn session_file(&self) -> PathBuf { self.data.join("line-rs-storage.json") }
-    pub fn settings_file(&self) -> PathBuf { self.config.join("settings.json") }
+    pub fn database_file(&self) -> PathBuf {
+        self.data.join("liney.sqlite3")
+    }
+    pub fn session_file(&self) -> PathBuf {
+        self.data.join("line-rs-storage.json")
+    }
+    pub fn settings_file(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
 
     /// Create the private directories with 0700 semantics.
     pub fn ensure(&self) -> Result<()> {

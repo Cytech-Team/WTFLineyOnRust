@@ -1,10 +1,18 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChatKind { Dm, Group, OpenChat }
+pub enum ChatKind {
+    Dm,
+    Group,
+    OpenChat,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HistoryState { Available, New, Unavailable }
+pub enum HistoryState {
+    Available,
+    New,
+    Unavailable,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Chat {
@@ -42,4 +50,10 @@ pub struct OutboxItem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OutboxState { Queued, Sending, Sent, Failed, Unknown }
+pub enum OutboxState {
+    Queued,
+    Sending,
+    Sent,
+    Failed,
+    Unknown,
+}

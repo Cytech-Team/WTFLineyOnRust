@@ -6,7 +6,9 @@ use crate::error::Result;
 
 /// SQLite is the local source of truth for the UI. The schema mirrors the
 /// cache-first rules used by Liney but contains only what this client renders.
-pub struct Database { conn: Connection }
+pub struct Database {
+    conn: Connection,
+}
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
@@ -91,5 +93,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn connection(&self) -> &Connection { &self.conn }
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
 }
