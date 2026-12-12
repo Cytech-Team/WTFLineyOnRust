@@ -149,7 +149,7 @@ async fn run(
                         state.send_message(&chat_id, &text)
                     }
                     Some(CoreCommand::RetryOutbox { local_id }) => {
-                        state.retry_outbox(&local_id)
+                        state.retry_outbox(&local_id, false)
                     }
                     Some(CoreCommand::MarkRead { chat_id, message_id }) => {
                         state.mark_read_remote(&chat_id, &message_id)
@@ -429,12 +429,12 @@ impl State {
         let items = self.db.load_outbox(&account).unwrap_or_default();
         for item in items {
             if matches!(item.state, OutboxState::Queued | OutboxState::Sending) {
-                self.retry_outbox(&item.local_id);
+                self.retry_outbox(&item.local_id, true);
             }
         }
     }
 
-    fn retry_outbox(&mut self, local_id: &str) {
+    fn retry_outbox(&mut self, local_id: &str, force: bool) {
         let Some(account) = self.account_id.clone() else {
             return;
         };
@@ -449,6 +449,9 @@ impl State {
         let Some(item) = item else {
             return;
         };
+        if !force && item.state == OutboxState::Sending {
+            return;
+        }
         let attempts = item.attempts.saturating_add(1);
         if let Ok(Some(mut message)) = self.db.load_message(&account, &item.chat_id, local_id) {
             message.sent = false;
