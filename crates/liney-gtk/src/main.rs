@@ -42,7 +42,7 @@ fn load_css() {
 }
 
 struct AppState {
-    core: CoreHandle,
+    core: Rc<CoreHandle>,
     chats: Vec<Chat>,
     current_chat: Option<String>,
     stack: gtk::Stack,
@@ -54,6 +54,7 @@ struct AppState {
     messages: gtk::Box,
     messages_scroller: gtk::ScrolledWindow,
     composer: gtk::Entry,
+    send_button: gtk::Button,
     login_status: gtk::Label,
     login_pin: gtk::Label,
     login_button: gtk::Button,
@@ -61,6 +62,7 @@ struct AppState {
     login_area: gtk::DrawingArea,
     auth_banner: gtk::Box,
     auth_button: gtk::Button,
+    authenticated: bool,
 }
 
 fn build_ui(app: &adw::Application) {
@@ -71,13 +73,15 @@ fn build_ui(app: &adw::Application) {
             return;
         }
     };
-    let core = match liney_core::runtime::spawn(CoreOptions::new(paths)) {
+    let mut core = match liney_core::runtime::spawn(CoreOptions::new(paths)) {
         Ok(core) => core,
         Err(error) => {
             tracing::error!(%error, "cannot start core runtime");
             return;
         }
     };
+    let events = core.take_events();
+    let core = Rc::new(core);
 
     let list = gtk::ListBox::new();
     list.add_css_class("chat-list");
@@ -126,6 +130,12 @@ fn build_ui(app: &adw::Application) {
     composer.set_placeholder_text(Some("เลือกแชทเพื่ออ่านข้อความ"));
     composer.set_sensitive(false);
     composer.add_css_class("composer-entry");
+    let send_button = gtk::Button::builder()
+        .icon_name("mail-send-symbolic")
+        .build();
+    send_button.add_css_class("send-button");
+    send_button.set_tooltip_text(Some("ส่ง"));
+    send_button.set_sensitive(false);
 
     let login_status = gtk::Label::new(Some("กดสร้าง QR เพื่อเข้าสู่ระบบ"));
     login_status.add_css_class("login-status");
@@ -177,6 +187,7 @@ fn build_ui(app: &adw::Application) {
         messages: messages.clone(),
         messages_scroller: messages_scroller.clone(),
         composer: composer.clone(),
+        send_button: send_button.clone(),
         login_status: login_status.clone(),
         login_pin: login_pin.clone(),
         login_button: login_button.clone(),
@@ -184,6 +195,7 @@ fn build_ui(app: &adw::Application) {
         login_area: login_area.clone(),
         auth_banner: auth_banner.clone(),
         auth_button: auth_button.clone(),
+        authenticated: false,
     }));
 
     connect_signals(&state);
@@ -202,7 +214,6 @@ fn build_ui(app: &adw::Application) {
     window.set_content(Some(&stack));
     window.present();
 
-    let events = state.borrow_mut().core.take_events();
     if let Some(mut events) = events {
         let event_state = state.clone();
         glib::spawn_future_local(async move {
@@ -223,6 +234,9 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
             };
             let chat_id = row.widget_name().to_string();
             if chat_id.is_empty() {
+                return;
+            }
+            if state.borrow().current_chat.as_deref() == Some(chat_id.as_str()) {
                 return;
             }
             let chat = {
@@ -269,6 +283,38 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
             state.core.send(CoreCommand::StartQrLogin);
         });
     }
+    {
+        let composer = state.borrow().composer.clone();
+        let state = state.clone();
+        composer.connect_activate(move |_| submit_composer(&state));
+    }
+    {
+        let send_button = state.borrow().send_button.clone();
+        let state = state.clone();
+        send_button.connect_clicked(move |_| submit_composer(&state));
+    }
+}
+
+fn submit_composer(state: &Rc<RefCell<AppState>>) {
+    let (text, chat_id) = {
+        let state = state.borrow();
+        (
+            state.composer.text().to_string(),
+            state.current_chat.clone(),
+        )
+    };
+    let Some(chat_id) = chat_id else {
+        return;
+    };
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    state.borrow().composer.set_text("");
+    state
+        .borrow()
+        .core
+        .send(CoreCommand::SendMessage { chat_id, text });
 }
 
 fn build_main_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
@@ -436,13 +482,7 @@ fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
         composer.append(&icon_button(icon, "แนบ"));
     }
     composer.append(&state.borrow().composer);
-    let send = gtk::Button::builder()
-        .icon_name("mail-send-symbolic")
-        .build();
-    send.add_css_class("send-button");
-    send.set_tooltip_text(Some("ส่ง (M2)"));
-    send.set_sensitive(false);
-    composer.append(&send);
+    composer.append(&state.borrow().send_button);
     panel.append(&composer);
     panel
 }
@@ -516,6 +556,30 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             };
             select_chat_row(state, current.as_deref());
         }
+        CoreEvent::ChatUpdated(chat) => {
+            let current = {
+                let mut state = state.borrow_mut();
+                if let Some(existing) = state
+                    .chats
+                    .iter_mut()
+                    .find(|existing| existing.id == chat.id)
+                {
+                    *existing = chat;
+                } else {
+                    state.chats.push(chat);
+                }
+                state.chats.sort_by(|left, right| {
+                    right
+                        .last_message_time
+                        .cmp(&left.last_message_time)
+                        .then_with(|| left.id.cmp(&right.id))
+                });
+                let chats = state.chats.clone();
+                state.set_chat_rows(&chats);
+                state.current_chat.clone()
+            };
+            select_chat_row(state, current.as_deref());
+        }
         CoreEvent::MessagesChanged { chat_id, messages } => {
             let state = state.borrow();
             if state.current_chat.as_deref() == Some(chat_id.as_str()) {
@@ -548,15 +612,24 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
                 (state.chats.is_empty(), state.stack.clone())
             };
             if authenticated {
-                let state = state.borrow();
+                let mut state = state.borrow_mut();
+                state.authenticated = true;
                 state.auth_banner.set_visible(false);
+                state.composer.set_sensitive(state.current_chat.is_some());
+                state
+                    .send_button
+                    .set_sensitive(state.current_chat.is_some());
                 stack.set_visible_child_name("main");
             } else if chats_empty {
                 let state = state.borrow();
                 state.login_status.set_text("สแกน QR เพื่อเข้าสู่ระบบ");
                 stack.set_visible_child_name("login");
             } else {
-                state.borrow().auth_banner.set_visible(true);
+                let mut state = state.borrow_mut();
+                state.authenticated = false;
+                state.composer.set_sensitive(false);
+                state.send_button.set_sensitive(false);
+                state.auth_banner.set_visible(true);
                 stack.set_visible_child_name("main");
             }
         }
@@ -620,7 +693,8 @@ impl AppState {
         });
         self.composer
             .set_placeholder_text(Some(&format!("ส่งข้อความถึง {}", chat.name)));
-        self.composer.set_sensitive(false);
+        self.composer.set_sensitive(self.authenticated);
+        self.send_button.set_sensitive(self.authenticated);
     }
 
     fn clear_messages(&self, placeholder: &str) {
@@ -658,7 +732,8 @@ impl AppState {
                 self.messages.append(&divider);
                 last_date = date;
             }
-            self.messages.append(&message_row(message, show_sender));
+            self.messages
+                .append(&message_row(message, show_sender, self.core.clone()));
         }
         scroll_to_bottom(&self.messages_scroller);
     }
@@ -707,7 +782,7 @@ fn chat_row(chat: &Chat) -> gtk::ListBoxRow {
     row
 }
 
-fn message_row(message: &Message, show_sender: bool) -> gtk::Box {
+fn message_row(message: &Message, show_sender: bool, core: Rc<CoreHandle>) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     row.add_css_class("message-row");
     if message.is_mine {
@@ -739,10 +814,31 @@ fn message_row(message: &Message, show_sender: bool) -> gtk::Box {
     bubble.set_xalign(0.0);
     bubble.set_selectable(true);
     cluster.append(&bubble);
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    footer.set_halign(if message.is_mine {
+        gtk::Align::End
+    } else {
+        gtk::Align::Start
+    });
     let time = gtk::Label::new(Some(&format_time(message.created_time)));
     time.add_css_class("message-time");
-    time.set_xalign(if message.is_mine { 1.0 } else { 0.0 });
-    cluster.append(&time);
+    footer.append(&time);
+    if message.failed {
+        let retry = gtk::Button::with_label("ลองใหม่");
+        retry.add_css_class("retry-button");
+        let local_id = message.id.clone();
+        retry.connect_clicked(move |_| {
+            core.send(CoreCommand::RetryOutbox {
+                local_id: local_id.clone(),
+            });
+        });
+        footer.append(&retry);
+    } else if !message.sent {
+        let pending = gtk::Label::new(Some("กำลังส่ง..."));
+        pending.add_css_class("message-pending");
+        footer.append(&pending);
+    }
+    cluster.append(&footer);
     row.append(&cluster);
     row
 }

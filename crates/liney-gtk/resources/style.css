@@ -201,3 +201,15 @@ window,
 }
 .primary-button:disabled { opacity: 0.55; }
 .auth-banner-button label { color: #2a1f0b; }
+.retry-button {
+  min-height: 22px;
+  padding: 1px 8px;
+  border-radius: 8px;
+  border: 1px solid #7a3b35;
+  background: transparent;
+  color: #ffb4a8;
+  font-size: 11px;
+}
+.message-pending { color: #9aa6b2; font-size: 10px; }
+.send-button:disabled { opacity: 0.45; }
+.composer-entry:disabled { opacity: 0.6; }
