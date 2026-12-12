@@ -1,4 +1,5 @@
 /target
+/ui-dist
 /.data
 /storage.json
 *.log

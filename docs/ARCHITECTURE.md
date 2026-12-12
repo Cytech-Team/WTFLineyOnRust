@@ -1,198 +1,146 @@
 # WTF Liney on Rust — Architecture
 
-Status: scaffold. This document fixes the shape of the client before feature
-work starts. It is deliberately separate from the Electron Liney repository.
+Status: M0 scaffold. The Tauri shell launches and renders the exact production
+Liney React UI (login screen verified under Xvfb). The engine is a stub that
+grows into the Rust core.
 
-## Why a separate client
+## The fidelity decision
 
-The Electron build already owns a LINE session in `~/.local/share/liney`. A
-second process using the same refresh token can rotate it and log the first
-client out, and both would fight over the same single-instance lock. The Rust
-client therefore:
+"Looks and feels the same" rules out rewriting the UI in a different toolkit.
+GTK4/libadwaita was scaffolded first, but every widget, spacing rule and motion
+detail would have to be recreated; the result would never be 100% identical.
 
-- uses its own app id, data directory and session file;
-- logs in independently (its own QR/email session);
-- never reads Liney's SQLite database or session;
-- can run side by side with the Electron app for comparison and testing.
+The chosen path:
 
-## Goals
+- **UI:** the existing Liney React bundle, unchanged.
+- **Shell:** Tauri 2 (Rust + WebKitGTK).
+- **Engine:** Rust (line-rs), behind the same RPC contract the UI already uses.
+- **Bridge:** a small JS shim implements `window.lineyDesktop` (the Electron
+  preload surface) on top of Tauri commands.
 
-- Native Linux desktop client with the same product direction as Liney:
-  cache-first startup, LINE push as the live transport, lazy media, offline
-  outbox.
-- Small dependency surface: GTK4/libadwaita on the system, Rust for everything
-  else, line-rs for the LINE protocol.
-- One process, one data directory, deterministic tests for the core.
+The React code therefore renders exactly as it does in Electron, while the
+Electron main process, Node worker and Node engine are replaced by Rust.
 
-Non-goals for the first milestones:
+## Why a separate application
 
-- Calls (line-rs has no call transport), Voom, LIFF, themed chat and albums.
-- Feature parity with the Electron client.
-- Sharing a session or database with the Electron build.
+- Own app id: `dev.cytechteam.wtf-liney`.
+- Own data directory: `~/.local/share/wtf-liney`.
+- Own LINE session; never reads or writes Liney's SQLite/session.
+- No shared single-instance lock, so both apps can run side by side.
 
-## Stack decision
-
-| Option | Result |
-|---|---|
-| GTK4 + libadwaita (chosen) | Native Linux look, system theme, mature accessibility, packages cleanly as Flatpak/DEB/RPM. Adds C development dependencies. |
-| iced / egui | Pure Rust and easy to build, but a custom widget language and weaker desktop integration; more work to look native. |
-| TUI | Fastest protocol spike, not a usable desktop product. |
-
-GTK4 + libadwaita is chosen because the product target is Linux desktop, the
-toolkit is already present on typical desktops, and line-rs (used by LAAB on
-Tauri) has a proven protocol layer independent of the UI toolkit.
-
-## Process and threading model
+## Process model
 
 ```text
-┌──────────────────────────── GTK main thread ────────────────────────────┐
-│ libadwaita window · list models · composer · settings                    │
-│        │ commands (async-channel)          ▲ CoreEvent                   │
-│        ▼                                   │                             │
-│  CoreHandle ──────────────────────────────┐│                             │
-└───────────────┬───────────────────────────┼┴─────────────────────────────┘
-                │                           │
-      ┌─────────▼─────────┐       ┌─────────┴─────────┐
-      │ Tokio runtime      │       │ event bridge      │
-      │ (dedicated thread) │──────▶│ glib MainContext  │
-      └─────────┬─────────┘       └───────────────────┘
-                │
-   ┌────────────┼─────────────┬──────────────┬──────────────┐
-   ▼            ▼             ▼              ▼              ▼
-line-rs      sync actor    SQLite actor   outbox actor   media actor
-(LEGY push)  (delta/poll)  (rusqlite)     (retry)        (OBS cache)
+┌───────────────── Tauri process ─────────────────┐
+│ WebKitGTK webview                                │
+│   exact Liney React UI                           │
+│   window.lineyDesktop  (JS bridge)               │
+│        │ invoke commands        ▲ listen events  │
+│        ▼                        │                │
+│ Tauri command layer ────────────┘                │
+│        │                                         │
+│        ▼                                         │
+│ liney-core (Rust)                                │
+│   session · SQLite · sync · outbox · media       │
+│   line-rs (LEGY push, Talk, E2EE, OBS)           │
+└───────────────────────────────────────────────────┘
 ```
 
-- The UI never performs network or database I/O on the GTK thread. It sends
-  commands to `CoreHandle` and renders `CoreEvent` values on the main context.
-- A dedicated Tokio runtime owns line-rs. SQLite runs through one blocking
-  actor so `rusqlite` is never shared across threads.
-- `glib::MainContext::spawn_local` (or an `async-channel` + `glib::idle_add_local`)
-  delivers events to widgets; no polling in the UI.
+The webview never gets Node or filesystem access; it only sees the narrow
+bridge contract. The Rust side owns credentials, the database and network.
+
+## Bridge contract (UI unchanged)
+
+| `window.lineyDesktop` | Tauri command |
+|---|---|
+| `start()` | `engine_start` |
+| `request(method, params, timeout)` | `engine_request` |
+| `stop()` | `engine_stop` |
+| `invoke(command, args)` | `desktop_command` |
+| `openDialog(options)` | `open_dialog` |
+| `window(cmd, label, options)` | `window_command` |
+| `emit(label, name, payload)` | `desktop_emit` |
+| `onEngine(cb)` | Tauri event `liney:engine:event` |
+| `onEvent(cb)` | Tauri event `liney:desktop:event` |
+| `pathForFile(file)` | Tauri drag/drop path (TODO) |
+
+`scripts/tauri-bridge.js` installs this object before the React bundle runs.
+Event payloads keep the Electron shapes (`{type, ...}` for engine events,
+`{name, payload}` for desktop events), so the UI's reducers stay untouched.
 
 ## Crates
 
-### `liney-core`
+### `crates/liney-core`
 
-- `paths`: XDG directories, 0700 permissions, no shared state with Liney.
-- `session`: line-rs `Device`, `FileStorage`, QR/email login, token restore.
-- `storage`: SQLite schema and migrations; the source of truth for chats,
-  messages, outbox, media and sync cursors.
+- `paths`: XDG dirs, 0700 permissions, no shared state with Liney.
+- `session`: line-rs `Device`, `FileStorage`, QR/email login, restore.
+- `storage`: SQLite schema/migrations; source of truth for UI state.
 - `sync`: push health, polling fallback, delta sync, read state.
-- `outbox`: persist-before-send, optimistic local id, retry and ACK reconcile.
-- `media`: lazy OBS download/decrypt and a bounded on-disk cache.
-- `events`: normalized `CoreEvent` values consumed by the shell.
-- `settings`: theme and device preferences.
-- `models`: chat/message/outbox DTOs shared with the UI.
+- `outbox`: persist-before-send, optimistic local ids, ACK reconciliation.
+- `media`: lazy OBS download/decrypt, bounded disk cache.
+- `events`: normalized `CoreEvent` values.
+- `models` / `settings`: DTOs and preferences.
 
-### `liney-gtk`
+### `src-tauri`
 
-- `liney-gtk` binary, `adw::Application`, window shell, navigation.
-- Chat list (`gtk::ListView`) and message list (`gtk::ListView` or a virtualized
-  custom list) backed by `gio::ListStore`.
-- Composer, outbox indicators, login page, settings dialog.
-- The UI only depends on `liney-core` types and the command/event channel.
+- Tauri builder, window config, capabilities.
+- Command layer translating the bridge calls into `liney-core` work.
+- Event forwarding from Rust to the webview.
+- Window title mirroring `document.title` so the native title matches Liney.
 
-## Data model
+### `crates/liney-gtk`
 
-SQLite tables (first migration):
+An earlier native GTK4 reference spike. It is **not** the product; it exists to
+compare native behaviour and is not part of the port path.
 
-- `accounts`: account id, display name, last profile refresh.
-- `chats`: id, kind (dm/group/openchat), name, avatar, preview, unread,
-  last_message_time, history_state.
-- `messages`: id, chat_id, sender, text, content_type, created_time, is_mine,
-  sent, raw_json (redacted/optional), updated_at.
-- `outbox`: local_id, chat_id, text, state, attempts, timestamps.
-- `media_cache`: cache key, path, size, accessed_at; pruning by age and size.
-- `sync_state`: per-account cursors and transport status.
+## Porting plan
 
-Indexes follow the render queries: `messages(account_id, chat_id, created_time DESC, id DESC)`.
-FTS5 is not needed for the first version; it is an option for in-chat search.
+The UI is already final. Work proceeds engine-first, method by method, with the
+Electron engine's RPC semantics as the contract:
 
-## Startup and sync
+1. **Auth:** `auth.reconnect`, `auth.qr.start`, `auth.pin`, `auth.password.start`,
+   `auth.logout`, `auth.ready` events. line-rs provides QR/email/token login.
+2. **Chat list:** `chats.list`, `friends.list`, `openchat.list`,
+   `chat.local_flags`, `chat.official_accounts`; cache-first, then delta.
+3. **Messages:** `message.list`, `message.history`, `message.read_state`,
+   `message.send`, `message.react`, `message.unsend`, `message.delete_for_me`.
+4. **Media/stickers:** `media.preview`, `media.send`, sticker and emoji
+   catalogues, lazy thumbnails.
+5. **Live sync:** line-rs LEGY push events → normalized DB rows → events.
+6. **Settings/updates:** settings persistence, update checks per package type.
+7. **Calls:** see the parity gap below.
 
-```text
-process start
-  → read settings
-  → open SQLite and render cached chats
-  → restore line-rs session in the background
-  → connect LEGY push
-  → bounded delta sync for the visible chat / unread chats
-  → normalize events, commit one SQLite transaction, update the list model
-```
+Every method is implemented in Rust and verified against the same UI; the
+bridge contract does not change.
 
-- Push is primary. If push fails or goes stale, polling starts after a delay;
-  it stops as soon as push is healthy again.
-- Full sync is a manual maintenance operation and never runs at startup.
-- Each incoming event is normalized and persisted before the UI is notified.
-- The outbox is the only path for sends; a failed send stays visible and
-  retryable.
+## Feature parity gap: calls
 
-## Auth, E2EE and secrets
+line-rs currently exposes no 1:1 call transport. The Electron Liney has working
+voice calls and experimental video calls. A Rust port cannot be 100%
+feature-identical until one of these happens:
 
-- line-rs owns the protocol and Letter Sealing. The app never re-implements
-  crypto.
-- Session JSON is written 0600 inside a 0700 data directory. If the platform
-  keyring is available, the session blob is additionally sealed with
-  `secret-service`; the fallback is a private file, never plaintext in logs.
-- No raw message payloads, tokens, QR data or profile dumps in logs. Logging
-  is structured and redacted by default.
-- The QR/email login UI shows exactly what is sent and never stores a password.
+1. line-rs publishes a call transport (preferred; track upstream), or
+2. Liney implements the call stack in Rust (large, protocol-heavy), or
+3. the port keeps a deliberate, documented exception for calls.
 
-## UI outline
+The UI already hides/disables what the engine reports as unavailable, so the
+port will degrade visibly only in the call feature until this is resolved.
+This is the one known blocker to true 100% parity.
 
-- Login: QR code / email+password, clear LINE account warning.
-- Main: three-pane layout (navigation rail, chat list, conversation) or a
-  two-pane adaptive layout; libadwaita `NavigationSplitView` is a candidate.
-- Chat list: avatar, name, preview, time, unread; right-click for pin/mute/hide
-  later.
-- Conversation: virtualized messages, date dividers, sender labels, reply
-  references, stickers/media, composer with outbox state.
-- Settings: theme, notifications, media cache, session/logout.
+## Data, security and packaging
 
-## Packaging
-
-- Flatpak is the primary target (org.gnome.Platform runtime, `dev.cytechteam.wtf-liney`).
-- AppImage is a portable fallback; DEB/RPM/AUR for convenience.
-- Do not reuse Liney's app id or data directory. A separate desktop file and
-  icon set are required.
-- Release artifacts are built in CI with `cargo build --locked` and a pinned
-  line-rs revision.
-
-## Testing
-
-- `liney-core`: unit tests for paths, schema/migrations, outbox state machine,
-  sync policy and redaction.
-- Protocol: line-rs is tested upstream; this repo adds adapter tests with a
-  fake transport trait and a disposable test account for live checks.
-- UI: GTK smoke test under `xvfb-run` (window opens, login page renders, no
-  panics).
-- CI: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`,
-  `cargo build --release`, package smoke.
+- SQLite (WAL) for chats/messages/outbox/media/sync cursors.
+- line-rs session JSON 0600 inside a 0700 data dir; keyring sealing later.
+- No raw payloads, QR data, tokens or profile dumps in logs.
+- Flatpak first, then AppImage/DEB/RPM; separate app id and desktop file.
+- Tests: core unit tests, bridge contract tests, GTK/WebKit smoke under Xvfb,
+  live checks with a disposable account.
 
 ## Milestones
 
-- **M0 — scaffold (this commit):** workspace, GTK window, architecture,
-  line-rs pinned, CI skeleton.
-- **M1 — login + chat list:** QR/email login, session restore, cached chat list,
-  read-only message list.
-- **M2 — send + cache:** SQLite persistence, outbox, send text, unread/read
-  state, delta sync.
-- **M3 — live transport + media:** LEGY push, polling fallback, avatars and
-  image stickers, lazy media cache.
-- **M4 — desktop polish + packaging:** settings, notifications, Flatpak/AppImage,
-  DEB/RPM, release CI.
-
-## Risks
-
-- **line-rs maturity:** young project (one star, used by LAAB) and changing
-  API. Pin a revision and keep the adapter small; do not spread line-rs types
-  into the UI.
-- **LINE protocol/ToS:** unofficial clients can be restricted. Test with a
-  disposable account.
-- **No calls in line-rs:** voice/video calls are out of scope until upstream
-  ships a call transport.
-- **GTK dependency:** Flatpak solves runtime packaging; CI must install the
-  development headers.
-- **Session conflict:** never point this app at Liney's data directory or
-  session file. Enforce via the derived XDG path and a startup assertion.
+- **M0 (this commit):** Tauri shell, exact React UI, bridge, login screen.
+- **M1:** auth + chat list + read messages from SQLite.
+- **M2:** send/receive, outbox, media.
+- **M3:** push/polling parity, notifications, settings.
+- **M4:** packaging + release CI.
+- **Calls:** blocked on line-rs upstream (or a separate Rust call stack).
