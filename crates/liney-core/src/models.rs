@@ -62,7 +62,7 @@ pub struct Chat {
     pub history_state: HistoryState,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     pub chat_id: String,
@@ -75,6 +75,13 @@ pub struct Message {
     pub is_mine: bool,
     pub sent: bool,
     pub failed: bool,
+    /// Preview/download URL for IMAGE or VIDEO messages.
+    pub image_url: Option<String>,
+    /// Sticker CDN URL for STICKER messages.
+    pub sticker_url: Option<String>,
+    /// Reaction type name (LOVE, NICE, ...), when one exists.
+    pub reaction: Option<String>,
+    pub reaction_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

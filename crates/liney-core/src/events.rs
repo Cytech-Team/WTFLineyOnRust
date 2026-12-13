@@ -28,6 +28,11 @@ pub enum CoreEvent {
         chat_id: String,
         path: String,
     },
+    MediaReady {
+        chat_id: String,
+        message_id: String,
+        path: String,
+    },
     MessagesChanged {
         chat_id: String,
         messages: Vec<Message>,

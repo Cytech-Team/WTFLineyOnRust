@@ -90,18 +90,36 @@ impl Database {
               updated_at INTEGER NOT NULL,
               PRIMARY KEY (account_id, key)
             );
-            PRAGMA user_version = 2;
+            PRAGMA user_version = 3;
             "#,
         )?;
-        // M1 databases predate failed delivery tracking.
+        // Older caches predate failed delivery and media fields.
         let mut stmt = self.conn.prepare("PRAGMA table_info(messages)")?;
         let columns = stmt
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if !columns.iter().any(|column| column == "failed") {
-            self.conn.execute_batch(
+        for (column, ddl) in [
+            (
+                "failed",
                 "ALTER TABLE messages ADD COLUMN failed INTEGER NOT NULL DEFAULT 0;",
-            )?;
+            ),
+            (
+                "image_url",
+                "ALTER TABLE messages ADD COLUMN image_url TEXT;",
+            ),
+            (
+                "sticker_url",
+                "ALTER TABLE messages ADD COLUMN sticker_url TEXT;",
+            ),
+            ("reaction", "ALTER TABLE messages ADD COLUMN reaction TEXT;"),
+            (
+                "reaction_count",
+                "ALTER TABLE messages ADD COLUMN reaction_count INTEGER NOT NULL DEFAULT 0;",
+            ),
+        ] {
+            if !columns.iter().any(|existing| existing == column) {
+                self.conn.execute_batch(ddl)?;
+            }
         }
         Ok(())
     }
@@ -208,8 +226,13 @@ impl Database {
                 r#"
                 INSERT INTO messages (
                   account_id, chat_id, id, sender_id, sender_name, text,
-                  content_type, created_time, is_mine, sent, failed, raw_json, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12)
+                  content_type, created_time, is_mine, sent, failed,
+                  image_url, sticker_url, reaction, reaction_count,
+                  raw_json, updated_at
+                ) VALUES (
+                  ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                  ?12, ?13, ?14, ?15, NULL, ?16
+                )
                 ON CONFLICT(account_id, chat_id, id) DO UPDATE SET
                   sender_id = excluded.sender_id,
                   sender_name = excluded.sender_name,
@@ -219,6 +242,10 @@ impl Database {
                   is_mine = excluded.is_mine,
                   sent = excluded.sent,
                   failed = excluded.failed,
+                  image_url = excluded.image_url,
+                  sticker_url = excluded.sticker_url,
+                  reaction = excluded.reaction,
+                  reaction_count = excluded.reaction_count,
                   updated_at = excluded.updated_at
                 "#,
             )?;
@@ -236,6 +263,10 @@ impl Database {
                     i64::from(message.is_mine),
                     i64::from(message.sent),
                     i64::from(message.failed),
+                    message.image_url,
+                    message.sticker_url,
+                    message.reaction,
+                    i64::from(message.reaction_count),
                     now,
                 ])?;
             }
@@ -253,7 +284,8 @@ impl Database {
     ) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, sender_id, sender_name, text, content_type, created_time, is_mine, sent, failed
+            SELECT id, sender_id, sender_name, text, content_type, created_time,
+                   is_mine, sent, failed, image_url, sticker_url, reaction, reaction_count
             FROM messages
             WHERE account_id = ?1 AND chat_id = ?2
             ORDER BY created_time DESC, id DESC
@@ -272,6 +304,10 @@ impl Database {
                 is_mine: row.get::<_, i64>(6)? != 0,
                 sent: row.get::<_, i64>(7)? != 0,
                 failed: row.get::<_, i64>(8)? != 0,
+                image_url: row.get(9)?,
+                sticker_url: row.get(10)?,
+                reaction: row.get(11)?,
+                reaction_count: row.get::<_, i64>(12)? as u32,
             })
         })?;
         let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -287,7 +323,8 @@ impl Database {
     ) -> Result<Option<Message>> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, sender_id, sender_name, text, content_type, created_time, is_mine, sent, failed
+            SELECT id, sender_id, sender_name, text, content_type, created_time,
+                   is_mine, sent, failed, image_url, sticker_url, reaction, reaction_count
             FROM messages
             WHERE account_id = ?1 AND chat_id = ?2 AND id = ?3
             "#,
@@ -307,6 +344,10 @@ impl Database {
             is_mine: row.get::<_, i64>(6)? != 0,
             sent: row.get::<_, i64>(7)? != 0,
             failed: row.get::<_, i64>(8)? != 0,
+            image_url: row.get(9)?,
+            sticker_url: row.get(10)?,
+            reaction: row.get(11)?,
+            reaction_count: row.get::<_, i64>(12)? as u32,
         }))
     }
 
@@ -528,6 +569,7 @@ mod tests {
             is_mine: false,
             sent: true,
             failed: false,
+            ..Default::default()
         }
     }
 
@@ -644,6 +686,40 @@ mod tests {
 
         db.delete_message("u1", "c1", "m1").expect("delete message");
         assert!(db.load_message("u1", "c1", "m1").expect("load").is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn persists_media_and_reactions() {
+        let (db, path) = temp_db();
+        let mut message = message("m1", "c1", 10);
+        message.image_url = Some("https://obs.line-scdn.net/preview".into());
+        message.sticker_url = Some(
+            "https://stickershop.line-scdn.net/stickershop/v1/sticker/52/android/sticker.png"
+                .into(),
+        );
+        message.reaction = Some("LOVE".into());
+        message.reaction_count = 3;
+        db.upsert_messages("u1", "c1", &[message])
+            .expect("insert message");
+
+        let loaded = db
+            .load_message("u1", "c1", "m1")
+            .expect("load message")
+            .expect("message exists");
+        assert_eq!(
+            loaded.image_url.as_deref(),
+            Some("https://obs.line-scdn.net/preview")
+        );
+        assert!(
+            loaded
+                .sticker_url
+                .as_deref()
+                .unwrap_or("")
+                .ends_with("sticker.png")
+        );
+        assert_eq!(loaded.reaction.as_deref(), Some("LOVE"));
+        assert_eq!(loaded.reaction_count, 3);
         let _ = std::fs::remove_file(path);
     }
 

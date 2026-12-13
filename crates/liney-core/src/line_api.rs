@@ -283,6 +283,18 @@ pub async fn fetch_chats(client: &Client) -> Result<Vec<ChatModel>> {
     Ok(chats)
 }
 
+fn media_preview_url(message: &TalkMessage) -> Option<String> {
+    if !matches!(message.content_type().as_str(), "IMAGE" | "VIDEO") {
+        return None;
+    }
+    let metadata = message.raw["contentMetadata"].string_map();
+    ["PREVIEW_URL", "DOWNLOAD_URL"]
+        .iter()
+        .find_map(|key| metadata.get(*key))
+        .filter(|url| url.starts_with("https://"))
+        .cloned()
+}
+
 /// Convert already-decrypted talk messages, oldest first.
 pub fn messages_from_talk(chat_id: &str, messages: &[TalkMessage], my_mid: &str) -> Vec<Message> {
     let mut out: Vec<Message> = messages
@@ -303,6 +315,10 @@ pub fn messages_from_talk(chat_id: &str, messages: &[TalkMessage], my_mid: &str)
                 is_mine: sender == my_mid,
                 sent: true,
                 failed: false,
+                image_url: media_preview_url(message),
+                sticker_url: message.sticker_url().ok(),
+                reaction: None,
+                reaction_count: 0,
             }
         })
         .collect();
@@ -375,6 +391,37 @@ mod tests {
         assert_eq!(chat.unread, 3);
         assert_eq!(chat.last_message_time, 2000);
         assert_eq!(chat.avatar_url.as_deref(), Some("/picture"));
+    }
+
+    #[test]
+    fn maps_image_preview_and_sticker_urls() {
+        let client = Client::new(BaseClient::new(Device::Android).expect("base"));
+        let image = TalkMessage::new(
+            client.clone(),
+            tv!({
+                "id": "img", "from": "u2", "createdTime": 1, "contentType": "IMAGE",
+                "contentMetadata": {"PREVIEW_URL": "https://obs.line-scdn.net/preview"}
+            }),
+        );
+        let sticker = TalkMessage::new(
+            client,
+            tv!({
+                "id": "stk", "from": "u2", "createdTime": 2, "contentType": "STICKER",
+                "contentMetadata": {"STKID": "52", "STKVER": "1"}
+            }),
+        );
+        let messages = messages_from_talk("u2", &[image, sticker], "u-me");
+        assert_eq!(
+            messages[0].image_url.as_deref(),
+            Some("https://obs.line-scdn.net/preview")
+        );
+        assert!(
+            messages[1]
+                .sticker_url
+                .as_deref()
+                .unwrap_or("")
+                .ends_with("sticker.png")
+        );
     }
 
     #[test]

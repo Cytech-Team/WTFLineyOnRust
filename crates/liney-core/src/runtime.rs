@@ -303,6 +303,9 @@ impl State {
         let _ = self
             .db
             .upsert_messages(&account, &message.chat_id, std::slice::from_ref(&message));
+        if let Some(client) = self.client.clone() {
+            self.spawn_media_fetch(&client, &message.chat_id, std::slice::from_ref(&message));
+        }
         let active = self.active_chat.as_deref() == Some(message.chat_id.as_str());
         let unread_delta = if unread && !message.is_mine && !active {
             1
@@ -343,6 +346,9 @@ impl State {
         let _ = self
             .db
             .upsert_messages(&account, chat_id, std::slice::from_ref(&message));
+        if let Some(client) = self.client.clone() {
+            self.spawn_media_fetch(&client, chat_id, std::slice::from_ref(&message));
+        }
         let _ = self.db.delete_outbox(&account, local_id);
         let preview = crate::line_api::preview_for_message(&message);
         let _ = self
@@ -412,6 +418,10 @@ impl State {
             is_mine: true,
             sent: false,
             failed: false,
+            image_url: None,
+            sticker_url: None,
+            reaction: None,
+            reaction_count: 0,
         };
         let item = OutboxItem {
             local_id: local_id.clone(),
@@ -675,6 +685,64 @@ impl State {
         });
     }
 
+    fn spawn_cached_media(&self, chat_id: &str, messages: &[Message]) {
+        for message in messages {
+            let Some(url) = message
+                .image_url
+                .as_deref()
+                .or(message.sticker_url.as_deref())
+            else {
+                continue;
+            };
+            if let Some(path) = crate::media::cached(&self.paths, url) {
+                let _ = self.events.send(CoreEvent::MediaReady {
+                    chat_id: chat_id.to_string(),
+                    message_id: message.id.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                });
+            }
+        }
+    }
+
+    fn spawn_media_fetch(
+        &self,
+        client: &line_rs::client::Client,
+        chat_id: &str,
+        messages: &[Message],
+    ) {
+        for message in messages {
+            let Some(url) = message
+                .image_url
+                .clone()
+                .or_else(|| message.sticker_url.clone())
+            else {
+                continue;
+            };
+            if let Some(path) = crate::media::cached(&self.paths, &url) {
+                let _ = self.events.send(CoreEvent::MediaReady {
+                    chat_id: chat_id.to_string(),
+                    message_id: message.id.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                });
+                continue;
+            }
+            let paths = self.paths.clone();
+            let events = self.events.clone();
+            let http = client.base.http.clone();
+            let chat_id = chat_id.to_string();
+            let message_id = message.id.clone();
+            tokio::task::spawn_local(async move {
+                if let Ok(path) = crate::media::cache(&paths, &http, &url).await {
+                    let _ = events.send(CoreEvent::MediaReady {
+                        chat_id,
+                        message_id,
+                        path: path.to_string_lossy().into_owned(),
+                    });
+                }
+            });
+        }
+    }
+
     fn spawn_avatar_fetch(&self, client: &line_rs::client::Client, chats: &[crate::models::Chat]) {
         let mut seen = HashSet::new();
         for chat in chats.iter().take(40) {
@@ -728,6 +796,7 @@ impl State {
         if let Some(account) = &self.account_id
             && let Ok(cached) = self.db.load_messages(account, chat_id, limit)
         {
+            self.spawn_cached_media(chat_id, &cached);
             let _ = self.events.send(CoreEvent::MessagesChanged {
                 chat_id: chat_id.to_string(),
                 messages: cached,
@@ -742,6 +811,7 @@ impl State {
                 if let Some(account) = &self.account_id {
                     let _ = self.db.upsert_messages(account, chat_id, &messages);
                 }
+                self.spawn_media_fetch(&client, chat_id, &messages);
                 let _ = self.events.send(CoreEvent::MessagesChanged {
                     chat_id: chat_id.to_string(),
                     messages,
@@ -875,6 +945,7 @@ mod tests {
             is_mine: true,
             sent: false,
             failed: false,
+            ..Default::default()
         }
     }
 
@@ -916,6 +987,7 @@ mod tests {
                     is_mine: true,
                     sent: true,
                     failed: false,
+                    ..Default::default()
                 },
             )
             .await;
@@ -984,6 +1056,7 @@ mod tests {
             is_mine: false,
             sent: true,
             failed: false,
+            ..Default::default()
         };
         state.handle_incoming(incoming.clone(), true).await;
         let chat = state

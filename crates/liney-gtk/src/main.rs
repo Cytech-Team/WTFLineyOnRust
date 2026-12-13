@@ -88,6 +88,8 @@ struct AppState {
     auth_button: gtk::Button,
     authenticated: bool,
     avatars: HashMap<String, Pixbuf>,
+    media: HashMap<String, Pixbuf>,
+    current_messages: Vec<Message>,
 }
 
 fn build_ui(app: &adw::Application) {
@@ -315,6 +317,8 @@ fn build_ui(app: &adw::Application) {
         auth_button: auth_button.clone(),
         authenticated: false,
         avatars: HashMap::new(),
+        media: HashMap::new(),
+        current_messages: Vec::new(),
     }));
 
     state.borrow().show_empty_conversation();
@@ -1156,9 +1160,23 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             select_chat_row(state, current.as_deref());
         }
         CoreEvent::MessagesChanged { chat_id, messages } => {
-            let state = state.borrow();
+            let mut state = state.borrow_mut();
             if state.current_chat.as_deref() == Some(chat_id.as_str()) {
                 state.set_messages(&messages);
+            }
+        }
+        CoreEvent::MediaReady {
+            chat_id,
+            message_id,
+            path,
+        } => {
+            if let Ok(pixbuf) = Pixbuf::from_file(&path) {
+                let mut state = state.borrow_mut();
+                state.media.insert(message_id, pixbuf);
+                if state.current_chat.as_deref() == Some(chat_id.as_str()) {
+                    let messages = state.current_messages.clone();
+                    state.set_messages(&messages);
+                }
             }
         }
         CoreEvent::QrCode { url } => {
@@ -1399,7 +1417,8 @@ impl AppState {
         }
     }
 
-    fn set_messages(&self, messages: &[Message]) {
+    fn set_messages(&mut self, messages: &[Message]) {
+        self.current_messages = messages.to_vec();
         self.clear_messages("");
         self.history_pill
             .set_visible(!self.authenticated && !messages.is_empty());
@@ -1441,6 +1460,7 @@ impl AppState {
                 show_sender,
                 self.core.clone(),
                 &self.avatars,
+                &self.media,
             ));
         }
         scroll_to_bottom(&self.messages_scroller);
@@ -1500,6 +1520,7 @@ fn message_row(
     show_sender: bool,
     core: Rc<CoreHandle>,
     avatars: &HashMap<String, Pixbuf>,
+    media: &HashMap<String, Pixbuf>,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     row.add_css_class("message-row");
@@ -1531,14 +1552,63 @@ fn message_row(
         label.set_xalign(0.0);
         cluster.append(&label);
     }
-    let bubble = gtk::Label::new(Some(&message_text(message)));
-    bubble.add_css_class("bubble");
-    bubble.set_wrap(true);
-    bubble.set_wrap_mode(pango::WrapMode::WordChar);
-    bubble.set_max_width_chars(60);
-    bubble.set_xalign(0.0);
-    bubble.set_selectable(true);
-    cluster.append(&bubble);
+    match message.content_type.as_str() {
+        "STICKER" => {
+            if let Some(pixbuf) = media.get(&message.id) {
+                let texture = gdk::Texture::for_pixbuf(pixbuf);
+                let sticker = gtk::Image::from_paintable(Some(&texture));
+                sticker.set_size_request(150, 150);
+                sticker.set_pixel_size(150);
+                sticker.add_css_class("message-sticker");
+                cluster.append(&sticker);
+            } else {
+                let placeholder = gtk::Label::new(Some("สติกเกอร์"));
+                placeholder.add_css_class("sticker-placeholder");
+                placeholder.set_size_request(150, 150);
+                cluster.append(&placeholder);
+            }
+        }
+        "IMAGE" | "VIDEO" => {
+            if let Some(pixbuf) = media.get(&message.id) {
+                cluster.append(&photo_card(pixbuf, 280, 190));
+            } else {
+                let placeholder = gtk::Label::new(Some(if message.content_type == "VIDEO" {
+                    "วิดีโอ"
+                } else {
+                    "รูปภาพ"
+                }));
+                placeholder.add_css_class("photo-placeholder");
+                placeholder.set_size_request(280, 190);
+                cluster.append(&placeholder);
+            }
+        }
+        _ => {
+            let bubble = gtk::Label::new(Some(&message_text(message)));
+            bubble.add_css_class("bubble");
+            bubble.set_wrap(true);
+            bubble.set_wrap_mode(pango::WrapMode::WordChar);
+            bubble.set_max_width_chars(60);
+            bubble.set_xalign(0.0);
+            bubble.set_selectable(true);
+            cluster.append(&bubble);
+        }
+    }
+    if let Some(reaction) = &message.reaction
+        && message.reaction_count > 0
+    {
+        let pill = gtk::Label::new(Some(&format!(
+            "{} {}",
+            reaction_symbol(reaction),
+            message.reaction_count
+        )));
+        pill.add_css_class("reaction-pill");
+        pill.set_halign(if message.is_mine {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        });
+        cluster.append(&pill);
+    }
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     footer.set_halign(if message.is_mine {
         gtk::Align::End
@@ -1566,6 +1636,18 @@ fn message_row(
     cluster.append(&footer);
     row.append(&cluster);
     row
+}
+
+fn reaction_symbol(kind: &str) -> &'static str {
+    match kind {
+        "LOVE" => "♡",
+        "NICE" => "👍",
+        "FUN" => "😄",
+        "AMAZING" => "😮",
+        "SAD" => "😢",
+        "OMG" => "😱",
+        _ => "♡",
+    }
 }
 
 fn new_messages_divider() -> gtk::Box {
@@ -1647,6 +1729,53 @@ fn sender_avatar(
         return photo_avatar(pixbuf, size);
     }
     avatar(&initials_for(sender_name), color_for(sender_id), size).upcast()
+}
+
+fn photo_card(pixbuf: &Pixbuf, width: i32, height: i32) -> gtk::Widget {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(width);
+    area.set_content_height(height);
+    area.set_size_request(width, height);
+    area.add_css_class("message-photo");
+    let pixbuf = pixbuf.clone();
+    area.set_draw_func(move |_, cr, width, height| {
+        let w = width as f64;
+        let h = height as f64;
+        rounded_rect(cr, 0.0, 0.0, w, h, 18.0);
+        cr.clip();
+        let pw = pixbuf.width().max(1) as f64;
+        let ph = pixbuf.height().max(1) as f64;
+        let scale = (w / pw).max(h / ph);
+        let dw = pw * scale;
+        let dh = ph * scale;
+        cr.translate((w - dw) / 2.0, (h - dh) / 2.0);
+        cr.scale(scale, scale);
+        cr.set_source_pixbuf(&pixbuf, 0.0, 0.0);
+        let _ = cr.paint();
+    });
+    area.upcast()
+}
+
+fn rounded_rect(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        x + r,
+        y + h - r,
+        r,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + r,
+        y + r,
+        r,
+        std::f64::consts::PI,
+        3.0 * std::f64::consts::FRAC_PI_2,
+    );
+    cr.close_path();
 }
 
 fn photo_avatar(pixbuf: &Pixbuf, size: i32) -> gtk::Widget {
