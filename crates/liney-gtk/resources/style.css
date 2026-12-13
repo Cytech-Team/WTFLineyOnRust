@@ -40,21 +40,22 @@ window,
   border-radius: 0;
   color: #c0cad9;
   padding: 0;
-  min-width: 82px;
-  min-height: 57px;
+  min-width: 64px;
+  min-height: 52px;
   margin: 0;
 }
 .rail-bar { background: transparent; border-radius: 0 4px 4px 0; }
 .rail-inner {
-  min-width: 63px;
-  padding: 11px 4px 9px;
-  border-radius: 13px;
+  min-width: 51px;
+  min-height: 52px;
+  padding: 5px 2px;
+  border-radius: 11px;
 }
 .rail-button:hover .rail-inner { background: rgba(255, 255, 255, .09); }
 .rail-button.active .rail-inner { background: rgba(75, 224, 137, .12); color: #6aefaa; }
 .rail-button.active .rail-bar { background: #35dc81; }
 .rail-button.active image { color: #6aefaa; }
-.rail-label { font-size: 10px; font-weight: 550; color: inherit; }
+.rail-label { font-size: 9px; font-weight: 550; color: inherit; }
 .rail-badge {
   min-width: 15px;
   min-height: 15px;
@@ -71,7 +72,7 @@ window,
   background: @panel;
   border-right: 1px solid @border;
 }
-.list-header { padding: 17px 19px 11px; }
+.list-header { padding: 15px 13px 10px; }
 .eyebrow {
   color: @subtle;
   font-size: 10px;
@@ -136,7 +137,7 @@ window,
   font-weight: 600;
 }
 .filter-row {
-  padding: 0 15px 10px;
+  padding: 0 11px 10px;
   min-height: 43px;
   border-bottom: 1px solid @border;
 }
@@ -205,7 +206,7 @@ window,
 .conversation { background: @panel; }
 .conv-header {
   min-height: 74px;
-  padding: 0 22px;
+  padding: 0 14px;
   border-bottom: 1px solid @border;
   background: rgba(21, 25, 31, .94);
 }

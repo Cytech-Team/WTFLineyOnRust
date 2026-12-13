@@ -569,7 +569,7 @@ fn build_main_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
 fn nav_rail(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let rail = gtk::Box::new(gtk::Orientation::Vertical, 5);
     rail.add_css_class("nav-rail");
-    rail.set_size_request(82, -1);
+    rail.set_size_request(64, -1);
     rail.set_valign(gtk::Align::Fill);
 
     let brand = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -605,8 +605,8 @@ fn rail_button(icon: &str, label: &str, active: bool, badge: Option<&gtk::Label>
     bar.set_valign(gtk::Align::Center);
 
     let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(20);
-    let inner = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    image.set_pixel_size(18);
+    let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
     inner.add_css_class("rail-inner");
     inner.set_halign(gtk::Align::Center);
     inner.set_valign(gtk::Align::Center);
@@ -635,7 +635,7 @@ fn rail_button(icon: &str, label: &str, active: bool, badge: Option<&gtk::Label>
     };
     let button = gtk::Button::builder().child(&child).build();
     button.add_css_class("rail-button");
-    button.set_size_request(82, 57);
+    button.set_size_request(64, 52);
     if active {
         button.add_css_class("active");
     }
@@ -667,7 +667,7 @@ fn brand_mark() -> gtk::Box {
 fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.add_css_class("chat-list-panel");
-    panel.set_size_request(307, -1);
+    panel.set_size_request(336, -1);
 
     let header = gtk::Box::new(gtk::Orientation::Vertical, 10);
     header.add_css_class("list-header");
