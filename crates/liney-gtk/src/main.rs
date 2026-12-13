@@ -1183,6 +1183,15 @@ fn set_login_tab_content(button: &gtk::Button, icon: &str, label: &str, active: 
     content.append(&image);
     content.append(&gtk::Label::new(Some(label)));
     button.set_child(Some(&content));
+    attach_hover_icon(
+        button,
+        &image,
+        icon,
+        15,
+        2.0,
+        if active { "#128d50" } else { "#9aa5b5" },
+        if active { "#128d50" } else { "#edf2f7" },
+    );
 }
 
 fn login_field(label: &str, entry: &gtk::Entry, icon: &str) -> gtk::Box {
