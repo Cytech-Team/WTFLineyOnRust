@@ -31,6 +31,7 @@ impl CoreOptions {
 pub enum CoreCommand {
     StartQrLogin,
     StartPasswordLogin { email: String, password: String },
+    MarkAllRead,
     ReloadChats,
     LoadMessages { chat_id: String, limit: u32 },
     SendMessage { chat_id: String, text: String },
@@ -147,6 +148,7 @@ async fn run(
                     Some(CoreCommand::StartPasswordLogin { email, password }) => {
                         state.start_password_login(email, password)
                     }
+                    Some(CoreCommand::MarkAllRead) => state.mark_all_read(),
                     Some(CoreCommand::ReloadChats) => state.reload_chats().await,
                     Some(CoreCommand::LoadMessages { chat_id, limit }) => {
                         state.load_messages(&chat_id, limit).await
@@ -583,6 +585,26 @@ impl State {
                     account_id: self.account_id.clone(),
                 });
             }
+        }
+    }
+
+    fn mark_all_read(&self) {
+        let Some(account) = self.account_id.clone() else {
+            return;
+        };
+        let Ok(chats) = self.db.load_chats(&account) else {
+            return;
+        };
+        for chat in chats.iter().filter(|chat| chat.unread > 0) {
+            if let Ok(messages) = self.db.load_messages(&account, &chat.id, 1)
+                && let Some(last) = messages.last()
+            {
+                self.mark_read_remote(&chat.id, &last.id);
+            }
+            let _ = self.db.set_chat_unread(&account, &chat.id, 0);
+        }
+        if let Ok(chats) = self.db.load_chats(&account) {
+            let _ = self.events.send(CoreEvent::ChatsChanged(chats));
         }
     }
 

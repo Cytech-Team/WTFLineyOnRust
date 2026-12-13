@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use chrono::TimeZone;
+use chrono::{Datelike, TimeZone};
 
 use gtk::gdk::prelude::*;
 use gtk::gdk_pixbuf::Pixbuf;
@@ -82,6 +82,8 @@ struct AppState {
     qr_slot: Rc<RefCell<Option<qrcodegen::QrCode>>>,
     login_area: gtk::DrawingArea,
     list_unread: gtk::Label,
+    list_mark_read: gtk::Button,
+    history_pill: gtk::Button,
     rail_badge: gtk::Label,
     auth_button: gtk::Button,
     authenticated: bool,
@@ -234,6 +236,28 @@ fn build_ui(app: &adw::Application) {
     list_unread.add_css_class("list-unread-count");
     list_unread.set_visible(false);
 
+    let list_mark_read = gtk::Button::builder()
+        .icon_name("object-select-symbolic")
+        .build();
+    list_mark_read.add_css_class("list-mark-read");
+    list_mark_read.set_size_request(38, 38);
+    list_mark_read.set_tooltip_text(Some("ทำเครื่องหมายว่าอ่านทั้งหมด"));
+    list_mark_read.set_visible(false);
+
+    let history_pill = gtk::Button::new();
+    history_pill.add_css_class("history-pill");
+    let history_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let history_text = gtk::Label::new(Some("โหลดข้อความเก่าไม่สำเร็จ"));
+    let history_retry = gtk::Label::new(Some("ลองอีกครั้ง"));
+    history_retry.add_css_class("history-retry");
+    history_content.append(&history_text);
+    history_content.append(&history_retry);
+    history_pill.set_child(Some(&history_content));
+    history_pill.set_halign(gtk::Align::Center);
+    history_pill.set_valign(gtk::Align::Start);
+    history_pill.set_margin_top(80);
+    history_pill.set_visible(false);
+
     let rail_badge = gtk::Label::new(None);
     rail_badge.add_css_class("rail-badge");
     rail_badge.set_can_target(false);
@@ -285,6 +309,8 @@ fn build_ui(app: &adw::Application) {
         qr_slot: qr_slot.clone(),
         login_area: login_area.clone(),
         list_unread: list_unread.clone(),
+        list_mark_read: list_mark_read.clone(),
+        history_pill: history_pill.clone(),
         rail_badge: rail_badge.clone(),
         auth_button: auth_button.clone(),
         authenticated: false,
@@ -363,6 +389,25 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
         let state = state.clone();
         auth_button.connect_clicked(move |_| {
             state.borrow().stack.set_visible_child_name("login");
+        });
+    }
+    {
+        let mark_read = state.borrow().list_mark_read.clone();
+        let state = state.clone();
+        mark_read.connect_clicked(move |_| {
+            state.borrow().core.send(CoreCommand::MarkAllRead);
+        });
+    }
+    {
+        let history = state.borrow().history_pill.clone();
+        let state = state.clone();
+        history.connect_clicked(move |_| {
+            let state = state.borrow();
+            if let Some(chat_id) = state.current_chat.clone() {
+                state
+                    .core
+                    .send(CoreCommand::LoadMessages { chat_id, limit: 80 });
+            }
         });
     }
     {
@@ -618,7 +663,7 @@ fn brand_mark() -> gtk::Box {
 fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.add_css_class("chat-list-panel");
-    panel.set_size_request(314, -1);
+    panel.set_size_request(307, -1);
 
     let header = gtk::Box::new(gtk::Orientation::Vertical, 10);
     header.add_css_class("list-header");
@@ -640,6 +685,7 @@ fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     top.append(&spacer);
+    top.append(&state.borrow().list_mark_read);
     let plus = gtk::Image::from_icon_name("list-add-symbolic");
     plus.set_pixel_size(18);
     let new_chat = gtk::Button::builder().child(&plus).build();
@@ -672,10 +718,31 @@ fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     filters.append(&chip("ทั้งหมด", true));
     filters.append(&chip("ยังไม่อ่าน", false));
     filters.append(&chip("บอท", false));
-    filters.append(&chip("เพิ่มเติม", false));
+    filters.append(&filter_more_chip());
     panel.append(&filters);
     panel.append(&state.borrow().list_stack);
     panel
+}
+
+fn filter_more_chip() -> gtk::Button {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    let more_icon = gtk::Image::from_icon_name("view-more-symbolic");
+    more_icon.set_pixel_size(16);
+    content.append(&more_icon);
+    let label = gtk::Label::new(Some("เพิ่มเติม"));
+    label.add_css_class("filter-more-label");
+    label.set_ellipsize(pango::EllipsizeMode::End);
+    label.set_hexpand(true);
+    label.set_xalign(0.0);
+    content.append(&label);
+    let chevron = gtk::Image::from_icon_name("pan-down-symbolic");
+    chevron.set_pixel_size(13);
+    content.append(&chevron);
+    let button = gtk::Button::builder().child(&content).build();
+    button.add_css_class("filter-chip");
+    button.add_css_class("filter-more");
+    button.set_hexpand(true);
+    button
 }
 
 fn chip(label: &str, active: bool) -> gtk::Button {
@@ -732,6 +799,7 @@ fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
 
     let overlay = gtk::Overlay::builder().child(&panel).build();
     overlay.set_vexpand(true);
+    overlay.add_overlay(&state.borrow().history_pill);
     overlay.add_overlay(&state.borrow().auth_button);
     overlay
 }
@@ -1124,6 +1192,7 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
                 state.authenticated = true;
                 state.login_busy = false;
                 state.auth_button.set_visible(false);
+                state.history_pill.set_visible(false);
                 state.refresh_login_buttons();
                 state.refresh_composer();
                 stack.set_visible_child_name("main");
@@ -1212,6 +1281,7 @@ impl AppState {
         let unread = chats.iter().filter(|chat| chat.unread > 0).count();
         self.list_unread.set_text(&unread.min(99).to_string());
         self.list_unread.set_visible(unread > 0);
+        self.list_mark_read.set_visible(unread > 0);
         let unread_messages: u32 = chats.iter().map(|chat| chat.unread).sum();
         self.rail_badge
             .set_text(&unread_messages.min(99).to_string());
@@ -1316,6 +1386,7 @@ impl AppState {
     }
 
     fn clear_messages(&self, placeholder: &str) {
+        self.history_pill.set_visible(false);
         while let Some(child) = self.messages.first_child() {
             self.messages.remove(&child);
         }
@@ -1330,6 +1401,8 @@ impl AppState {
 
     fn set_messages(&self, messages: &[Message]) {
         self.clear_messages("");
+        self.history_pill
+            .set_visible(!self.authenticated && !messages.is_empty());
         if messages.is_empty() {
             self.show_empty_conversation();
             return;
@@ -1340,15 +1413,28 @@ impl AppState {
             .and_then(|id| self.chats.iter().find(|chat| &chat.id == id))
             .map(|chat| chat.kind != ChatKind::Dm)
             .unwrap_or(false);
-        let mut last_date = String::new();
-        for message in messages {
-            let date = format_date(message.created_time);
-            if date != last_date {
-                let divider = gtk::Label::new(Some(&date));
-                divider.add_css_class("date-divider");
-                divider.set_halign(gtk::Align::Center);
-                self.messages.append(&divider);
-                last_date = date;
+        let unread = self
+            .current_chat
+            .as_ref()
+            .and_then(|id| self.chats.iter().find(|chat| &chat.id == id))
+            .map(|chat| chat.unread as usize)
+            .unwrap_or(0);
+        let mut seen = 0;
+        let mut first_unread = None;
+        if unread > 0 {
+            for (index, message) in messages.iter().enumerate().rev() {
+                if !message.is_mine {
+                    seen += 1;
+                    if seen == unread {
+                        first_unread = Some(index);
+                        break;
+                    }
+                }
+            }
+        }
+        for (index, message) in messages.iter().enumerate() {
+            if Some(index) == first_unread {
+                self.messages.append(&new_messages_divider());
             }
             self.messages.append(&message_row(
                 message,
@@ -1479,6 +1565,28 @@ fn message_row(
     }
     cluster.append(&footer);
     row.append(&cluster);
+    row
+}
+
+fn new_messages_divider() -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.add_css_class("new-messages-divider");
+    row.set_valign(gtk::Align::Center);
+    let left = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    left.add_css_class("new-messages-line");
+    left.set_size_request(-1, 1);
+    left.set_hexpand(true);
+    left.set_valign(gtk::Align::Center);
+    let label = gtk::Label::new(Some("ข้อความใหม่"));
+    label.add_css_class("new-messages-label");
+    let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    right.add_css_class("new-messages-line");
+    right.set_size_request(-1, 1);
+    right.set_hexpand(true);
+    right.set_valign(gtk::Align::Center);
+    row.append(&left);
+    row.append(&label);
+    row.append(&right);
     row
 }
 
@@ -1620,10 +1728,41 @@ fn format_chat_time(ms: i64) -> String {
     let Some(date) = chrono::Local.timestamp_millis_opt(ms).single() else {
         return String::new();
     };
-    if date.date_naive() == chrono::Local::now().date_naive() {
+    let today = chrono::Local::now().date_naive();
+    let day = date.date_naive();
+    let delta = today.signed_duration_since(day).num_days();
+    if delta == 0 {
         date.format("%H:%M").to_string()
+    } else if (1..7).contains(&delta) {
+        match day.weekday() {
+            chrono::Weekday::Mon => "จ.",
+            chrono::Weekday::Tue => "อ.",
+            chrono::Weekday::Wed => "พ.",
+            chrono::Weekday::Thu => "พฤ.",
+            chrono::Weekday::Fri => "ศ.",
+            chrono::Weekday::Sat => "ส.",
+            chrono::Weekday::Sun => "อา.",
+        }
+        .to_string()
     } else {
-        date.format("%d/%m").to_string()
+        format!("{} {}", day.day(), thai_month_short(day.month()))
+    }
+}
+
+fn thai_month_short(month: u32) -> &'static str {
+    match month {
+        1 => "ม.ค.",
+        2 => "ก.พ.",
+        3 => "มี.ค.",
+        4 => "เม.ย.",
+        5 => "พ.ค.",
+        6 => "มิ.ย.",
+        7 => "ก.ค.",
+        8 => "ส.ค.",
+        9 => "ก.ย.",
+        10 => "ต.ค.",
+        11 => "พ.ย.",
+        _ => "ธ.ค.",
     }
 }
 
@@ -1633,17 +1772,6 @@ fn format_time(ms: i64) -> String {
         .single()
         .map(|date| date.format("%H:%M").to_string())
         .unwrap_or_default()
-}
-
-fn format_date(ms: i64) -> String {
-    let Some(date) = chrono::Local.timestamp_millis_opt(ms).single() else {
-        return String::new();
-    };
-    if date.date_naive() == chrono::Local::now().date_naive() {
-        "วันนี้".into()
-    } else {
-        date.format("%d/%m/%Y").to_string()
-    }
 }
 
 fn scroll_to_bottom(scroller: &gtk::ScrolledWindow) {
