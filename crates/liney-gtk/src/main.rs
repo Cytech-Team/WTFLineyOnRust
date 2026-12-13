@@ -69,7 +69,8 @@ struct AppState {
     login_button: gtk::Button,
     qr_slot: Rc<RefCell<Option<qrcodegen::QrCode>>>,
     login_area: gtk::DrawingArea,
-    auth_banner: gtk::Box,
+    list_unread: gtk::Label,
+    rail_badge: gtk::Label,
     auth_button: gtk::Button,
     authenticated: bool,
     avatars: HashMap<String, Pixbuf>,
@@ -178,16 +179,23 @@ fn build_ui(app: &adw::Application) {
         });
     }
 
-    let auth_banner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    auth_banner.add_css_class("auth-banner");
-    auth_banner.set_visible(false);
-    let auth_label = gtk::Label::new(Some("เซสชันหมดอายุ · ต้องเข้าสู่ระบบอีกครั้ง"));
-    auth_label.set_hexpand(true);
-    auth_label.set_xalign(0.0);
-    let auth_button = gtk::Button::with_label("เข้าสู่ระบบ");
-    auth_button.add_css_class("auth-banner-button");
-    auth_banner.append(&auth_label);
-    auth_banner.append(&auth_button);
+    let list_unread = gtk::Label::new(None);
+    list_unread.add_css_class("list-unread-count");
+    list_unread.set_visible(false);
+
+    let rail_badge = gtk::Label::new(None);
+    rail_badge.add_css_class("rail-badge");
+    rail_badge.set_can_target(false);
+    rail_badge.set_visible(false);
+
+    let auth_button = gtk::Button::with_label("ออฟไลน์ · เข้าสู่ระบบ");
+    auth_button.add_css_class("auth-pill");
+    auth_button.set_valign(gtk::Align::End);
+    auth_button.set_halign(gtk::Align::End);
+    auth_button.set_margin_end(24);
+    auth_button.set_margin_bottom(7);
+    auth_button.set_tooltip_text(Some("เชื่อมต่อ LINE อีกครั้ง"));
+    auth_button.set_visible(false);
 
     let stack = gtk::Stack::new();
     stack.set_vexpand(true);
@@ -213,7 +221,8 @@ fn build_ui(app: &adw::Application) {
         login_button: login_button.clone(),
         qr_slot: qr_slot.clone(),
         login_area: login_area.clone(),
-        auth_banner: auth_banner.clone(),
+        list_unread: list_unread.clone(),
+        rail_badge: rail_badge.clone(),
         auth_button: auth_button.clone(),
         authenticated: false,
         avatars: HashMap::new(),
@@ -229,7 +238,7 @@ fn build_ui(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("WTF Liney — LINE for Linux (Rust)")
+        .title("Liney")
         .default_width(1164)
         .default_height(792)
         .build();
@@ -266,15 +275,15 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
             let Some(chat) = chat else {
                 return;
             };
-            state.borrow().set_conversation(&chat);
+            {
+                let mut state = state.borrow_mut();
+                state.current_chat = Some(chat.id.clone());
+                state.set_conversation(&chat);
+            }
             if already_current {
                 return;
             }
             state.borrow().clear_messages("กำลังโหลดข้อความ...");
-            {
-                let mut state = state.borrow_mut();
-                state.current_chat = Some(chat.id.clone());
-            }
             state.borrow().core.send(CoreCommand::LoadMessages {
                 chat_id: chat.id,
                 limit: 80,
@@ -346,20 +355,26 @@ fn submit_composer(state: &Rc<RefCell<AppState>>) {
 
 fn build_main_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    page.append(&state.borrow().auth_banner);
     let shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     shell.add_css_class("app-shell");
-    shell.append(&nav_rail());
-    shell.append(&chat_panel(state));
-    shell.append(&conversation_panel(state));
+    shell.set_homogeneous(false);
+    let rail = nav_rail(state);
+    rail.set_hexpand(false);
+    let chats = chat_panel(state);
+    chats.set_hexpand(false);
+    let conversation = conversation_panel(state);
+    conversation.set_hexpand(true);
+    shell.append(&rail);
+    shell.append(&chats);
+    shell.append(&conversation);
     page.append(&shell);
     page
 }
 
-fn nav_rail() -> gtk::Box {
-    let rail = gtk::Box::new(gtk::Orientation::Vertical, 8);
+fn nav_rail(state: &Rc<RefCell<AppState>>) -> gtk::Box {
+    let rail = gtk::Box::new(gtk::Orientation::Vertical, 5);
     rail.add_css_class("nav-rail");
-    rail.set_size_request(70, -1);
+    rail.set_size_request(82, -1);
     rail.set_valign(gtk::Align::Fill);
 
     let brand = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -368,26 +383,64 @@ fn nav_rail() -> gtk::Box {
     brand.append(&brand_mark());
     rail.append(&brand);
 
-    rail.append(&rail_button("message-new-symbolic", "แชท", true));
-    rail.append(&rail_button("system-users-symbolic", "เพื่อน", false));
-    rail.append(&rail_button("starred-symbolic", "OpenChat", false));
-    rail.append(&rail_button("call-start-symbolic", "โทร", false));
+    rail.append(&rail_button("message-new-symbolic", "แชท", true, None));
+    rail.append(&rail_button("system-users-symbolic", "เพื่อน", false, None));
+    rail.append(&rail_button("starred-symbolic", "OpenChat", false, None));
+    rail.append(&rail_button("call-start-symbolic", "โทร", false, None));
 
     let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     spacer.set_vexpand(true);
     rail.append(&spacer);
 
-    rail.append(&rail_button("notifications-symbolic", "ยังไม่อ่าน", false));
-    rail.append(&rail_button("emblem-system-symbolic", "ตั้งค่า", false));
+    let badge = state.borrow().rail_badge.clone();
+    rail.append(&rail_button(
+        "notifications-symbolic",
+        "ยังไม่อ่าน",
+        false,
+        Some(&badge),
+    ));
+    rail.append(&rail_button("emblem-system-symbolic", "ตั้งค่า", false, None));
     rail
 }
 
-fn rail_button(icon: &str, label: &str, active: bool) -> gtk::Button {
+fn rail_button(icon: &str, label: &str, active: bool, badge: Option<&gtk::Label>) -> gtk::Button {
+    let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    bar.add_css_class("rail-bar");
+    bar.set_size_request(3, 27);
+    bar.set_valign(gtk::Align::Center);
+
     let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(21);
-    let button = gtk::Button::builder().child(&image).build();
+    image.set_pixel_size(20);
+    let inner = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    inner.add_css_class("rail-inner");
+    inner.set_halign(gtk::Align::Center);
+    inner.set_valign(gtk::Align::Center);
+    inner.append(&image);
+    let caption = gtk::Label::new(Some(label));
+    caption.add_css_class("rail-label");
+    inner.append(&caption);
+
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    content.append(&bar);
+    content.append(&inner);
+    inner.set_hexpand(true);
+
+    let child: gtk::Widget = match badge {
+        Some(badge) => {
+            let overlay = gtk::Overlay::new();
+            overlay.set_child(Some(&content));
+            badge.set_halign(gtk::Align::End);
+            badge.set_valign(gtk::Align::Start);
+            badge.set_margin_end(7);
+            badge.set_margin_top(4);
+            overlay.add_overlay(badge);
+            overlay.upcast()
+        }
+        None => content.upcast(),
+    };
+    let button = gtk::Button::builder().child(&child).build();
     button.add_css_class("rail-button");
-    button.set_size_request(44, 44);
+    button.set_size_request(82, 57);
     if active {
         button.add_css_class("active");
     }
@@ -419,7 +472,7 @@ fn brand_mark() -> gtk::Box {
 fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.add_css_class("chat-list-panel");
-    panel.set_size_request(322, -1);
+    panel.set_size_request(314, -1);
 
     let header = gtk::Box::new(gtk::Orientation::Vertical, 10);
     header.add_css_class("list-header");
@@ -428,31 +481,53 @@ fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     let eyebrow = gtk::Label::new(Some("LINEY"));
     eyebrow.add_css_class("eyebrow");
     eyebrow.set_xalign(0.0);
+    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let title = gtk::Label::new(Some("แชท"));
     title.add_css_class("list-title");
     title.set_xalign(0.0);
+    title_row.append(&title);
+    state.borrow().list_unread.set_valign(gtk::Align::Center);
+    title_row.append(&state.borrow().list_unread);
     titles.append(&eyebrow);
-    titles.append(&title);
+    titles.append(&title_row);
     top.append(&titles);
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     top.append(&spacer);
-    let new_chat = gtk::Button::with_label("+");
+    let plus = gtk::Image::from_icon_name("list-add-symbolic");
+    plus.set_pixel_size(18);
+    let new_chat = gtk::Button::builder().child(&plus).build();
     new_chat.add_css_class("new-chat-button");
     new_chat.set_tooltip_text(Some("สร้างแชทใหม่ (M2)"));
     top.append(&new_chat);
     header.append(&top);
 
-    header.append(&state.borrow().search);
+    let search = state.borrow().search.clone();
+    let search_overlay = gtk::Overlay::new();
+    search_overlay.set_child(Some(&search));
+    let hint = gtk::Label::new(Some("Ctrl K"));
+    hint.add_css_class("search-hint");
+    hint.set_halign(gtk::Align::End);
+    hint.set_valign(gtk::Align::Center);
+    hint.set_margin_end(9);
+    hint.set_can_target(false);
+    search_overlay.add_overlay(&hint);
+    {
+        let hint = hint.clone();
+        search.connect_search_changed(move |entry| {
+            hint.set_visible(entry.text().is_empty());
+        });
+    }
+    header.append(&search_overlay);
+    panel.append(&header);
 
-    let filters = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let filters = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     filters.add_css_class("filter-row");
     filters.append(&chip("ทั้งหมด", true));
     filters.append(&chip("ยังไม่อ่าน", false));
     filters.append(&chip("บอท", false));
     filters.append(&chip("เพิ่มเติม", false));
-    header.append(&filters);
-    panel.append(&header);
+    panel.append(&filters);
     panel.append(&state.borrow().list_stack);
     panel
 }
@@ -466,7 +541,7 @@ fn chip(label: &str, active: bool) -> gtk::Button {
     button
 }
 
-fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
+fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     panel.add_css_class("conversation");
     panel.set_hexpand(true);
@@ -508,7 +583,11 @@ fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     composer.append(&state.borrow().composer);
     composer.append(&state.borrow().send_button);
     panel.append(&composer);
-    panel
+
+    let overlay = gtk::Overlay::builder().child(&panel).build();
+    overlay.set_vexpand(true);
+    overlay.add_overlay(&state.borrow().auth_button);
+    overlay
 }
 
 fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
@@ -518,6 +597,9 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     page.set_valign(gtk::Align::Center);
     page.set_vexpand(true);
 
+    let logo = brand_logo(76);
+    logo.add_css_class("login-logo");
+    page.append(&logo);
     let title = gtk::Label::new(Some("เข้าสู่ระบบ LINE"));
     title.add_css_class("login-title");
     page.append(&title);
@@ -653,11 +735,8 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             if authenticated {
                 let mut state = state.borrow_mut();
                 state.authenticated = true;
-                state.auth_banner.set_visible(false);
-                state.composer.set_sensitive(state.current_chat.is_some());
-                state
-                    .send_button
-                    .set_sensitive(state.current_chat.is_some());
+                state.auth_button.set_visible(false);
+                state.refresh_composer();
                 stack.set_visible_child_name("main");
             } else if chats_empty {
                 let state = state.borrow();
@@ -666,9 +745,8 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             } else {
                 let mut state = state.borrow_mut();
                 state.authenticated = false;
-                state.composer.set_sensitive(false);
-                state.send_button.set_sensitive(false);
-                state.auth_banner.set_visible(true);
+                state.auth_button.set_visible(true);
+                state.refresh_composer();
                 stack.set_visible_child_name("main");
             }
         }
@@ -682,7 +760,8 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
                     if state.chats.is_empty() {
                         state.stack.set_visible_child_name("login");
                     } else {
-                        state.auth_banner.set_visible(true);
+                        state.auth_button.set_visible(true);
+                        state.refresh_composer();
                     }
                 }
                 LoginState::Waiting => {
@@ -716,6 +795,13 @@ impl AppState {
         }
         self.list_stack
             .set_visible_child_name(if chats.is_empty() { "empty" } else { "list" });
+        let unread = chats.iter().filter(|chat| chat.unread > 0).count();
+        self.list_unread.set_text(&unread.min(99).to_string());
+        self.list_unread.set_visible(unread > 0);
+        let unread_messages: u32 = chats.iter().map(|chat| chat.unread).sum();
+        self.rail_badge
+            .set_text(&unread_messages.min(99).to_string());
+        self.rail_badge.set_visible(unread_messages > 0);
         self.apply_filter();
     }
 
@@ -746,20 +832,34 @@ impl AppState {
         self.header_slot
             .append(&chat_avatar(chat, &self.avatars, 40));
         self.header_name.set_text(&chat.name);
-        self.header_status
-            .set_text(if chat.name.eq_ignore_ascii_case("LINE") {
-                "บัญชีทางการ · LINE"
-            } else {
-                match chat.kind {
-                    ChatKind::Dm => "แชทส่วนตัว · LINE",
-                    ChatKind::Group => "กลุ่ม · LINE",
-                    ChatKind::OpenChat => "OpenChat",
-                }
-            });
-        self.composer
-            .set_placeholder_text(Some(&format!("ส่งข้อความถึง {}", chat.name)));
-        self.composer.set_sensitive(self.authenticated);
-        self.send_button.set_sensitive(self.authenticated);
+        self.header_status.set_text(&if !chat.preview.is_empty() {
+            chat.preview.clone()
+        } else if chat.name.eq_ignore_ascii_case("LINE") {
+            "บัญชีทางการ · LINE".to_string()
+        } else {
+            match chat.kind {
+                ChatKind::Dm => "แชทส่วนตัว · LINE".to_string(),
+                ChatKind::Group => "กลุ่ม · LINE".to_string(),
+                ChatKind::OpenChat => "OpenChat".to_string(),
+            }
+        });
+        self.refresh_composer();
+    }
+
+    fn refresh_composer(&self) {
+        let placeholder = if self.authenticated {
+            self.current_chat
+                .as_ref()
+                .and_then(|id| self.chats.iter().find(|chat| &chat.id == id))
+                .map(|chat| format!("ส่งข้อความถึง {}", chat.name))
+                .unwrap_or_else(|| "เลือกแชทเพื่ออ่านข้อความ".to_string())
+        } else {
+            "เข้าสู่ระบบ LINE เพื่อเริ่มแชท".to_string()
+        };
+        self.composer.set_placeholder_text(Some(&placeholder));
+        let ready = self.authenticated && self.current_chat.is_some();
+        self.composer.set_sensitive(ready);
+        self.send_button.set_sensitive(ready);
     }
 
     fn show_empty_conversation(&self) {
