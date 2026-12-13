@@ -115,6 +115,23 @@ pub async fn login_with_qr(
     Ok(client)
 }
 
+/// Log in with a LINE email (or phone number) and password. Some accounts
+/// are asked to confirm a PIN on the phone; on_pin receives that code.
+pub async fn login_with_password(
+    paths: &AppPaths,
+    email: &str,
+    password: &str,
+    on_pin: impl Fn(String) + Send + Sync + 'static,
+) -> Result<Client> {
+    let client =
+        line_rs::client::login_with_password(init_options(paths)?, email, password, None, on_pin)
+            .await?;
+    if let Some(token) = client.auth_token() {
+        save_access_token(paths, &token)?;
+    }
+    Ok(client)
+}
+
 /// Remove the saved credentials. Cached chats and messages are kept.
 pub fn clear(paths: &AppPaths) -> Result<()> {
     for path in [access_token_path(paths), session_path(paths)] {

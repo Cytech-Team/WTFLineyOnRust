@@ -7,10 +7,10 @@ webview and no JavaScript.
 - UI: GTK4 + libadwaita, rewritten in Rust, styled to match Liney
 - Protocol: [line-rs](https://github.com/softnetics/line-rs) (Rust port of LINEJS)
 - Storage: SQLite cache + line-rs JSON session, own XDG data directory
-- Status: **M2 implementation** — navigation rail, QR login, cache-first chat
-  list and message history, optimistic send with a persistent outbox, polling
-  receive and read-state sync. Live account verification and push/settings are
-  next.
+- Status: **M2 implementation** — navigation rail, QR and email/password
+  login, cache-first chat list and message history, optimistic send with a
+  persistent outbox, polling receive and read-state sync. Live account
+  verification and push/settings are next.
 
 > [!WARNING]
 > Unofficial client. LINE's terms can change and a third-party client can put

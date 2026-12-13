@@ -65,8 +65,20 @@ struct AppState {
     send_button: gtk::Button,
     search: gtk::SearchEntry,
     login_status: gtk::Label,
+    login_idle_title: gtk::Label,
     login_pin: gtk::Label,
+    pin_card: gtk::Box,
     login_button: gtk::Button,
+    login_stack: gtk::Stack,
+    qr_stack: gtk::Stack,
+    qr_tab: gtk::Button,
+    email_tab: gtk::Button,
+    email_entry: gtk::Entry,
+    password_entry: gtk::Entry,
+    email_button: gtk::Button,
+    login_error: gtk::Label,
+    consent: gtk::CheckButton,
+    login_busy: bool,
     qr_slot: Rc<RefCell<Option<qrcodegen::QrCode>>>,
     login_area: gtk::DrawingArea,
     list_unread: gtk::Label,
@@ -157,19 +169,30 @@ fn build_ui(app: &adw::Application) {
     send_button.set_tooltip_text(Some("ส่ง"));
     send_button.set_sensitive(false);
 
-    let login_status = gtk::Label::new(Some("กดสร้าง QR เพื่อเข้าสู่ระบบ"));
+    let login_idle_title = gtk::Label::new(Some("LINE engine พร้อม"));
+    login_idle_title.add_css_class("login-idle-title");
+    let login_status = gtk::Label::new(Some("สร้าง QR Code แล้วสแกนจากมือถือเพียงครั้งแรก"));
     login_status.add_css_class("login-status");
     login_status.set_wrap(true);
+    login_status.set_max_width_chars(46);
     login_status.set_justify(gtk::Justification::Center);
     let login_pin = gtk::Label::new(None);
     login_pin.add_css_class("login-pin");
-    login_pin.set_visible(false);
-    let login_button = gtk::Button::with_label("สร้าง QR");
-    login_button.add_css_class("primary-button");
+    let pin_card = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    pin_card.add_css_class("pin-card");
+    let pin_label = gtk::Label::new(Some("รหัสยืนยันจาก LINE"));
+    pin_label.add_css_class("pin-card-label");
+    pin_label.set_xalign(0.0);
+    pin_card.append(&pin_label);
+    pin_card.append(&login_pin);
+    pin_card.set_visible(false);
+    let login_button = gtk::Button::with_label("สร้าง QR Code");
+    login_button.add_css_class("auth-primary");
+    login_button.set_sensitive(false);
     let qr_slot = Rc::new(RefCell::new(None));
     let login_area = gtk::DrawingArea::new();
-    login_area.set_content_width(260);
-    login_area.set_content_height(260);
+    login_area.set_content_width(188);
+    login_area.set_content_height(188);
     login_area.set_halign(gtk::Align::Center);
     login_area.set_valign(gtk::Align::Center);
     {
@@ -178,6 +201,32 @@ fn build_ui(app: &adw::Application) {
             draw_qr(&slot, cr, width, height);
         });
     }
+    let qr_stack = gtk::Stack::new();
+    let login_stack = gtk::Stack::new();
+    login_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    let qr_tab = login_tab("view-barcode-qr-symbolic", "QR Code", true);
+    let email_tab = login_tab("mail-unread-symbolic", "Email / Password", false);
+    let email_entry = gtk::Entry::new();
+    email_entry.set_placeholder_text(Some("name@example.com"));
+    email_entry.set_input_purpose(gtk::InputPurpose::Email);
+    email_entry.add_css_class("login-input");
+    email_entry.set_width_chars(30);
+    let password_entry = gtk::Entry::new();
+    password_entry.set_placeholder_text(Some("กรอกรหัสผ่าน"));
+    password_entry.set_input_purpose(gtk::InputPurpose::Password);
+    password_entry.set_visibility(false);
+    password_entry.add_css_class("login-input");
+    password_entry.set_width_chars(24);
+    let email_button = gtk::Button::with_label("เข้าสู่ระบบด้วย Email");
+    email_button.add_css_class("auth-primary");
+    email_button.set_sensitive(false);
+    let login_error = gtk::Label::new(None);
+    login_error.add_css_class("auth-error");
+    login_error.set_wrap(true);
+    login_error.set_max_width_chars(50);
+    login_error.set_xalign(0.0);
+    login_error.set_visible(false);
+    let consent = gtk::CheckButton::new();
 
     let list_unread = gtk::Label::new(None);
     list_unread.add_css_class("list-unread-count");
@@ -217,8 +266,20 @@ fn build_ui(app: &adw::Application) {
         send_button: send_button.clone(),
         search: search.clone(),
         login_status: login_status.clone(),
+        login_idle_title: login_idle_title.clone(),
         login_pin: login_pin.clone(),
+        pin_card: pin_card.clone(),
         login_button: login_button.clone(),
+        login_stack: login_stack.clone(),
+        qr_stack: qr_stack.clone(),
+        qr_tab: qr_tab.clone(),
+        email_tab: email_tab.clone(),
+        email_entry: email_entry.clone(),
+        password_entry: password_entry.clone(),
+        email_button: email_button.clone(),
+        login_error: login_error.clone(),
+        consent: consent.clone(),
+        login_busy: false,
         qr_slot: qr_slot.clone(),
         login_area: login_area.clone(),
         list_unread: list_unread.clone(),
@@ -293,24 +354,49 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
     {
         let login_button = state.borrow().login_button.clone();
         let state = state.clone();
-        login_button.connect_clicked(move |button| {
-            button.set_sensitive(false);
-            let state = state.borrow();
-            state.login_status.set_text("กำลังสร้าง QR...");
-            state.login_pin.set_visible(false);
-            state.core.send(CoreCommand::StartQrLogin);
-        });
+        login_button.connect_clicked(move |_| start_qr_login(&state));
     }
     {
         let auth_button = state.borrow().auth_button.clone();
         let state = state.clone();
         auth_button.connect_clicked(move |_| {
-            let state = state.borrow();
-            state.stack.set_visible_child_name("login");
-            state.login_status.set_text("กำลังสร้าง QR...");
-            state.login_button.set_sensitive(false);
-            state.core.send(CoreCommand::StartQrLogin);
+            state.borrow().stack.set_visible_child_name("login");
         });
+    }
+    {
+        let qr_tab = state.borrow().qr_tab.clone();
+        let state = state.clone();
+        qr_tab.connect_clicked(move |_| set_login_mode(&state, false));
+    }
+    {
+        let email_tab = state.borrow().email_tab.clone();
+        let state = state.clone();
+        email_tab.connect_clicked(move |_| set_login_mode(&state, true));
+    }
+    {
+        let email_button = state.borrow().email_button.clone();
+        let state = state.clone();
+        email_button.connect_clicked(move |_| submit_password_login(&state));
+    }
+    {
+        let password_entry = state.borrow().password_entry.clone();
+        let state = state.clone();
+        password_entry.connect_activate(move |_| submit_password_login(&state));
+    }
+    {
+        let email_entry = state.borrow().email_entry.clone();
+        let state = state.clone();
+        email_entry.connect_changed(move |_| state.borrow().refresh_login_buttons());
+    }
+    {
+        let password_entry = state.borrow().password_entry.clone();
+        let state = state.clone();
+        password_entry.connect_changed(move |_| state.borrow().refresh_login_buttons());
+    }
+    {
+        let consent = state.borrow().consent.clone();
+        let state = state.clone();
+        consent.connect_toggled(move |_| state.borrow().refresh_login_buttons());
     }
     {
         let composer = state.borrow().composer.clone();
@@ -329,6 +415,63 @@ fn connect_signals(state: &Rc<RefCell<AppState>>) {
             state.borrow().apply_filter();
         });
     }
+}
+
+fn set_login_mode(state: &Rc<RefCell<AppState>>, email: bool) {
+    let state = state.borrow();
+    state
+        .login_stack
+        .set_visible_child_name(if email { "email" } else { "qr" });
+    if email {
+        state.email_tab.add_css_class("active");
+        state.qr_tab.remove_css_class("active");
+    } else {
+        state.qr_tab.add_css_class("active");
+        state.email_tab.remove_css_class("active");
+    }
+}
+
+fn start_qr_login(state: &Rc<RefCell<AppState>>) {
+    let mut state = state.borrow_mut();
+    if state.login_busy || !state.consent.is_active() {
+        return;
+    }
+    state.login_busy = true;
+    state.login_error.set_visible(false);
+    state.login_idle_title.set_text("กำลังสร้าง QR Code");
+    state.login_status.set_text("รอการยืนยันจาก LINE…");
+    state.qr_stack.set_visible_child_name("idle");
+    state.pin_card.set_visible(false);
+    state.refresh_login_buttons();
+    state.core.send(CoreCommand::StartQrLogin);
+}
+
+fn submit_password_login(state: &Rc<RefCell<AppState>>) {
+    let (email, password) = {
+        let state = state.borrow();
+        if state.login_busy || !state.consent.is_active() {
+            return;
+        }
+        (
+            state.email_entry.text().trim().to_string(),
+            state.password_entry.text().to_string(),
+        )
+    };
+    if email.is_empty() || password.is_empty() {
+        let state = state.borrow();
+        state.login_error.set_text("กรอกอีเมลและรหัสผ่านก่อนเข้าสู่ระบบ");
+        state.login_error.set_visible(true);
+        return;
+    }
+    let mut state = state.borrow_mut();
+    state.login_busy = true;
+    state.login_error.set_visible(false);
+    state.email_button.set_label("กำลังตรวจสอบบัญชี…");
+    state.pin_card.set_visible(false);
+    state.refresh_login_buttons();
+    state
+        .core
+        .send(CoreCommand::StartPasswordLogin { email, password });
 }
 
 fn submit_composer(state: &Rc<RefCell<AppState>>) {
@@ -590,44 +733,216 @@ fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     overlay
 }
 
-fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Box {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
+fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
     page.add_css_class("login-page");
     page.set_halign(gtk::Align::Center);
-    page.set_valign(gtk::Align::Center);
+    page.set_valign(gtk::Align::Start);
     page.set_vexpand(true);
+    page.set_margin_top(8);
+    page.set_margin_bottom(20);
 
-    let logo = brand_logo(76);
-    logo.add_css_class("login-logo");
-    page.append(&logo);
-    let title = gtk::Label::new(Some("เข้าสู่ระบบ LINE"));
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    card.add_css_class("login-card");
+    card.set_halign(gtk::Align::Center);
+    card.set_hexpand_set(true);
+    card.set_hexpand(false);
+    card.set_size_request(520, -1);
+
+    let brand = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    brand.add_css_class("login-brand");
+    brand.set_halign(gtk::Align::Center);
+    brand.append(&brand_logo(54));
+    card.append(&brand);
+
+    let eyebrow = gtk::Label::new(Some("LINEJS · DESKTOPWIN"));
+    eyebrow.add_css_class("eyebrow");
+    eyebrow.set_halign(gtk::Align::Center);
+    card.append(&eyebrow);
+
+    let title = gtk::Label::new(Some("เชื่อมบัญชี LINE"));
     title.add_css_class("login-title");
-    page.append(&title);
-    let warning = gtk::Label::new(Some(
-        "ไคลเอนต์ LINE ที่ไม่เป็นทางการ · การใช้ไคลเอนต์บุคคลที่สามอาจขัดข้อกำหนดของ LINE และทำให้บัญชีถูกจำกัดได้ ใช้บัญชีที่รับความเสี่ยงได้",
-    ));
-    warning.add_css_class("login-warning");
-    warning.set_wrap(true);
-    warning.set_max_width_chars(46);
-    warning.set_justify(gtk::Justification::Center);
-    page.append(&warning);
+    card.append(&title);
 
+    let copy = gtk::Label::new(Some("ต้องเข้าสู่ระบบก่อนจึงจะใช้แชตและฟีเจอร์ของ Liney ได้"));
+    copy.add_css_class("login-copy");
+    copy.set_wrap(true);
+    copy.set_width_chars(52);
+    copy.set_max_width_chars(52);
+    copy.set_justify(gtk::Justification::Center);
+    card.append(&copy);
+
+    let modes = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    modes.add_css_class("auth-mode-switch");
+    modes.set_homogeneous(true);
+    modes.append(&state.borrow().qr_tab);
+    modes.append(&state.borrow().email_tab);
+    card.append(&modes);
+
+    let qr_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let idle = gtk::Box::new(gtk::Orientation::Vertical, 7);
+    idle.add_css_class("auth-idle");
+    idle.set_valign(gtk::Align::Center);
+    let idle_icon = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    idle_icon.add_css_class("auth-engine-icon");
+    idle_icon.set_size_request(58, 58);
+    idle_icon.set_halign(gtk::Align::Center);
+    let idle_image = gtk::Image::from_icon_name("view-barcode-qr-symbolic");
+    idle_image.set_pixel_size(27);
+    idle_icon.append(&idle_image);
+    idle.append(&idle_icon);
+    idle.append(&state.borrow().login_idle_title);
+    idle.append(&state.borrow().login_status);
+    idle.append(&state.borrow().login_button);
+
+    let qr_zone = gtk::Box::new(gtk::Orientation::Vertical, 13);
+    qr_zone.add_css_class("qr-zone");
+    qr_zone.set_halign(gtk::Align::Center);
     let qr_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     qr_card.add_css_class("qr-card");
     qr_card.set_halign(gtk::Align::Center);
     qr_card.append(&state.borrow().login_area);
-    page.append(&qr_card);
-    page.append(&state.borrow().login_status);
-    page.append(&state.borrow().login_pin);
-    page.append(&state.borrow().login_button);
+    qr_zone.append(&qr_card);
+    let instruction = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    instruction.add_css_class("qr-instruction");
+    let instruction_icon = gtk::Image::from_icon_name("view-barcode-qr-symbolic");
+    instruction_icon.set_pixel_size(18);
+    instruction_icon.set_valign(gtk::Align::Start);
+    instruction.append(&instruction_icon);
+    let instruction_copy = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let instruction_title = gtk::Label::new(Some("สแกนด้วย LINE บนมือถือ"));
+    instruction_title.add_css_class("qr-instruction-title");
+    instruction_title.set_xalign(0.0);
+    let instruction_detail = gtk::Label::new(Some("เปิด LINE → สแกน QR Code → อนุญาตการเข้าสู่ระบบ"));
+    instruction_detail.add_css_class("qr-instruction-copy");
+    instruction_detail.set_wrap(true);
+    instruction_detail.set_xalign(0.0);
+    instruction_copy.append(&instruction_title);
+    instruction_copy.append(&instruction_detail);
+    instruction.append(&instruction_copy);
+    qr_zone.append(&instruction);
 
-    let note = gtk::Label::new(Some("เปิด LINE บนมือถือ → เพิ่มเพื่อน/สแกน QR → สแกนรหัสด้านบน"));
-    note.add_css_class("login-note");
+    let qr_stack = state.borrow().qr_stack.clone();
+    qr_stack.add_named(&idle, Some("idle"));
+    qr_stack.add_named(&qr_zone, Some("qr"));
+    qr_stack.set_visible_child_name("idle");
+    qr_page.append(&qr_stack);
+
+    let email_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let form = gtk::Box::new(gtk::Orientation::Vertical, 11);
+    form.add_css_class("auth-password-form");
+    form.append(&login_field(
+        "Email ของบัญชี LINE",
+        &state.borrow().email_entry,
+        "mail-unread-symbolic",
+    ));
+    form.append(&login_field(
+        "Password ของบัญชี LINE",
+        &state.borrow().password_entry,
+        "system-lock-screen-symbolic",
+    ));
+    form.append(&state.borrow().email_button);
+    let note = gtk::Label::new(Some(
+        "บางบัญชีอาจต้องยืนยันรหัสบนโทรศัพท์ หรืออาจไม่รองรับการล็อกอินแบบนี้",
+    ));
+    note.add_css_class("auth-password-note");
     note.set_wrap(true);
-    note.set_max_width_chars(46);
-    note.set_justify(gtk::Justification::Center);
-    page.append(&note);
-    page
+    note.set_width_chars(48);
+    note.set_max_width_chars(48);
+    note.set_xalign(0.0);
+    form.append(&note);
+    email_page.append(&form);
+
+    let login_stack = state.borrow().login_stack.clone();
+    login_stack.add_named(&qr_page, Some("qr"));
+    login_stack.add_named(&email_page, Some("email"));
+    login_stack.set_visible_child_name("qr");
+    card.append(&login_stack);
+    card.append(&state.borrow().pin_card);
+    card.append(&state.borrow().login_error);
+
+    let disclaimer = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    disclaimer.add_css_class("auth-disclaimer");
+    let warn_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    warn_icon.set_pixel_size(18);
+    warn_icon.set_valign(gtk::Align::Start);
+    disclaimer.append(&warn_icon);
+    let disclaimer_copy = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let disclaimer_title = gtk::Label::new(Some("ข้อควรระวังการใช้งาน"));
+    disclaimer_title.add_css_class("auth-disclaimer-title");
+    disclaimer_title.set_xalign(0.0);
+    let disclaimer_body = gtk::Label::new(Some(
+        "Liney ไม่ใช่แอปทางการของ LINE — การใช้ LINEJS อาจขัด TOS และบัญชีอาจถูกจำกัด ใช้งานด้วยความเสี่ยงของคุณเอง",
+    ));
+    disclaimer_body.add_css_class("auth-disclaimer-body");
+    disclaimer_body.set_wrap(true);
+    disclaimer_body.set_width_chars(52);
+    disclaimer_body.set_max_width_chars(52);
+    disclaimer_body.set_xalign(0.0);
+    disclaimer_copy.append(&disclaimer_title);
+    disclaimer_copy.append(&disclaimer_body);
+    disclaimer.append(&disclaimer_copy);
+    card.append(&disclaimer);
+
+    let consent_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    consent_row.add_css_class("auth-consent");
+    state.borrow().consent.set_valign(gtk::Align::Start);
+    consent_row.append(&state.borrow().consent);
+    let consent_label = gtk::Label::new(Some("ฉันเข้าใจว่า Liney ไม่ใช่แอปทางการและอาจมีความเสี่ยงต่อบัญชี"));
+    consent_label.add_css_class("auth-consent-label");
+    consent_label.set_wrap(true);
+    consent_label.set_width_chars(52);
+    consent_label.set_max_width_chars(52);
+    consent_label.set_xalign(0.0);
+    consent_row.append(&consent_label);
+    card.append(&consent_row);
+
+    let center = gtk::CenterBox::new();
+    center.set_center_widget(Some(&card));
+    center.set_hexpand(true);
+    page.append(&center);
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .child(&page)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    scroller.add_css_class("login-scroller");
+    scroller
+}
+
+fn login_tab(icon: &str, label: &str, active: bool) -> gtk::Button {
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(15);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.set_halign(gtk::Align::Center);
+    content.append(&image);
+    let caption = gtk::Label::new(Some(label));
+    content.append(&caption);
+    let button = gtk::Button::builder().child(&content).build();
+    button.add_css_class("login-tab");
+    if active {
+        button.add_css_class("active");
+    }
+    button
+}
+
+fn login_field(label: &str, entry: &gtk::Entry, icon: &str) -> gtk::Box {
+    let field = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    field.add_css_class("auth-field");
+    let caption = gtk::Label::new(Some(label));
+    caption.add_css_class("auth-field-label");
+    caption.set_xalign(0.0);
+    field.append(&caption);
+    let wrap = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    wrap.add_css_class("auth-input-wrap");
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(16);
+    wrap.append(&image);
+    wrap.append(entry);
+    field.append(&wrap);
+    field
 }
 
 fn select_chat_row(state: &Rc<RefCell<AppState>>, chat_id: Option<&str>) {
@@ -714,14 +1029,15 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             let state = state.borrow();
             state.stack.set_visible_child_name("login");
             state.login_area.queue_draw();
+            state.qr_stack.set_visible_child_name("qr");
             state.login_status.set_text("สแกน QR ด้วยแอป LINE บนมือถือ");
-            state.login_button.set_sensitive(true);
-            state.login_pin.set_visible(false);
+            state.login_error.set_visible(false);
+            state.pin_card.set_visible(false);
         }
         CoreEvent::PinCode { code } => {
             let state = state.borrow();
-            state.login_pin.set_text(&format!("PIN: {code}"));
-            state.login_pin.set_visible(true);
+            state.login_pin.set_text(&code);
+            state.pin_card.set_visible(true);
             state.login_status.set_text("กรอก PIN นี้ในแอป LINE บนมือถือ");
         }
         CoreEvent::AuthState {
@@ -735,12 +1051,20 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             if authenticated {
                 let mut state = state.borrow_mut();
                 state.authenticated = true;
+                state.login_busy = false;
                 state.auth_button.set_visible(false);
+                state.refresh_login_buttons();
                 state.refresh_composer();
                 stack.set_visible_child_name("main");
             } else if chats_empty {
-                let state = state.borrow();
-                state.login_status.set_text("สแกน QR เพื่อเข้าสู่ระบบ");
+                let mut state = state.borrow_mut();
+                state.login_busy = false;
+                state.login_idle_title.set_text("LINE engine พร้อม");
+                state
+                    .login_status
+                    .set_text("สร้าง QR Code แล้วสแกนจากมือถือเพียงครั้งแรก");
+                state.login_error.set_visible(false);
+                state.refresh_login_buttons();
                 stack.set_visible_child_name("login");
             } else {
                 let mut state = state.borrow_mut();
@@ -754,10 +1078,16 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
             state: login_state,
             detail,
         } => {
-            let state = state.borrow();
+            let mut state = state.borrow_mut();
             match login_state {
                 LoginState::Required => {
                     if state.chats.is_empty() {
+                        state.login_idle_title.set_text("LINE engine พร้อม");
+                        state
+                            .login_status
+                            .set_text("สร้าง QR Code แล้วสแกนจากมือถือเพียงครั้งแรก");
+                        state.login_busy = false;
+                        state.refresh_login_buttons();
                         state.stack.set_visible_child_name("login");
                     } else {
                         state.auth_button.set_visible(true);
@@ -765,13 +1095,22 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
                     }
                 }
                 LoginState::Waiting => {
-                    state.login_status.set_text("กำลังสร้าง QR...");
+                    state.login_busy = true;
+                    state.login_idle_title.set_text("กำลังสร้าง QR Code");
+                    state.login_status.set_text("รอการยืนยันจาก LINE…");
+                    state.login_error.set_visible(false);
+                    state.refresh_login_buttons();
                 }
                 LoginState::Failed => {
+                    state.login_busy = false;
+                    state.login_idle_title.set_text("เข้าสู่ระบบไม่สำเร็จ");
                     state
-                        .login_status
+                        .login_error
                         .set_text(&format!("เข้าสู่ระบบไม่สำเร็จ: {detail}"));
-                    state.login_button.set_sensitive(true);
+                    state.login_error.set_visible(true);
+                    state.pin_card.set_visible(false);
+                    state.email_button.set_label("เข้าสู่ระบบด้วย Email");
+                    state.refresh_login_buttons();
                 }
             }
         }
@@ -844,6 +1183,21 @@ impl AppState {
             }
         });
         self.refresh_composer();
+    }
+
+    fn refresh_login_buttons(&self) {
+        let idle = !self.login_busy;
+        self.qr_tab.set_sensitive(idle);
+        self.email_tab.set_sensitive(idle);
+        self.consent.set_sensitive(idle);
+        self.email_entry.set_sensitive(idle);
+        self.password_entry.set_sensitive(idle);
+        let ready = self.consent.is_active() && idle;
+        self.login_button.set_sensitive(ready);
+        let email_ready = ready
+            && !self.email_entry.text().trim().is_empty()
+            && !self.password_entry.text().is_empty();
+        self.email_button.set_sensitive(email_ready);
     }
 
     fn refresh_composer(&self) {

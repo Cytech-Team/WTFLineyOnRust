@@ -25,10 +25,12 @@ impl CoreOptions {
     }
 }
 
-/// Commands sent from the GTK thread to the core runtime.
-#[derive(Debug, Clone)]
+/// Commands sent from the GTK thread to the core runtime. Deliberately not
+/// Debug: password login carries a secret that must never reach a log.
+#[derive(Clone)]
 pub enum CoreCommand {
     StartQrLogin,
+    StartPasswordLogin { email: String, password: String },
     ReloadChats,
     LoadMessages { chat_id: String, limit: u32 },
     SendMessage { chat_id: String, text: String },
@@ -142,6 +144,9 @@ async fn run(
             command = commands.recv() => {
                 match command {
                     Some(CoreCommand::StartQrLogin) => state.start_qr_login(),
+                    Some(CoreCommand::StartPasswordLogin { email, password }) => {
+                        state.start_password_login(email, password)
+                    }
                     Some(CoreCommand::ReloadChats) => state.reload_chats().await,
                     Some(CoreCommand::LoadMessages { chat_id, limit }) => {
                         state.load_messages(&chat_id, limit).await
@@ -171,8 +176,8 @@ async fn run(
 }
 
 enum InternalEvent {
-    QrLoggedIn(line_rs::client::Client),
-    QrFailed(String),
+    LoggedIn(line_rs::client::Client),
+    LoginFailed(String),
     Incoming {
         message: Message,
         unread: bool,
@@ -208,7 +213,7 @@ struct State {
 impl State {
     async fn handle_internal(&mut self, event: InternalEvent) {
         match event {
-            InternalEvent::QrLoggedIn(client) => {
+            InternalEvent::LoggedIn(client) => {
                 self.login_running = false;
                 let account = client.mid().unwrap_or_default();
                 if !account.is_empty() {
@@ -225,7 +230,7 @@ impl State {
                 self.start_listener();
                 self.retry_pending_outbox();
             }
-            InternalEvent::QrFailed(detail) => {
+            InternalEvent::LoginFailed(detail) => {
                 self.login_running = false;
                 let _ = self.events.send(CoreEvent::LoginState {
                     state: LoginState::Failed,
@@ -608,10 +613,41 @@ impl State {
             .await;
             match result {
                 Ok(client) => {
-                    let _ = internal.send(InternalEvent::QrLoggedIn(client));
+                    let _ = internal.send(InternalEvent::LoggedIn(client));
                 }
                 Err(error) => {
-                    let _ = internal.send(InternalEvent::QrFailed(error.to_string()));
+                    let _ = internal.send(InternalEvent::LoginFailed(error.to_string()));
+                }
+            }
+        });
+    }
+
+    fn start_password_login(&mut self, email: String, password: String) {
+        if self.login_running || self.client.is_some() {
+            return;
+        }
+        self.login_running = true;
+        let _ = self.events.send(CoreEvent::LoginState {
+            state: LoginState::Waiting,
+            detail: "waiting for email login".into(),
+        });
+        let events = self.events.clone();
+        let paths = self.paths.clone();
+        let internal = self.internal.clone();
+        tokio::task::spawn_local(async move {
+            let pin_events = events.clone();
+            let result =
+                crate::session::login_with_password(&paths, &email, &password, move |code| {
+                    let _ = pin_events.send(CoreEvent::PinCode { code });
+                })
+                .await;
+            drop(password);
+            match result {
+                Ok(client) => {
+                    let _ = internal.send(InternalEvent::LoggedIn(client));
+                }
+                Err(error) => {
+                    let _ = internal.send(InternalEvent::LoginFailed(error.to_string()));
                 }
             }
         });
