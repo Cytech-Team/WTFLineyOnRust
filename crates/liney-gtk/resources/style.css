@@ -342,6 +342,7 @@ window,
   color: #ffffff;
   box-shadow: 0 7px 16px rgba(24, 187, 97, .24);
 }
+.send-button:disabled image { opacity: .45; }
 .send-button:disabled {
   background: @panel3;
   background-image: none;
@@ -453,6 +454,7 @@ window,
   box-shadow: none;
 }
 .auth-primary:disabled .auth-button-label { color: rgba(237, 242, 247, .92); }
+.auth-primary:disabled .auth-button-icon { opacity: .55; }
 .auth-primary:disabled .auth-button-icon { color: rgba(237, 242, 247, .78); }
 .auth-password-form {
   padding: 15px;

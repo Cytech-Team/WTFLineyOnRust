@@ -16,6 +16,8 @@ use liney_core::models::{Chat, ChatKind, Message};
 use liney_core::paths::AppPaths;
 use liney_core::runtime::{CoreCommand, CoreHandle, CoreOptions, LoginState};
 
+mod lucide;
+
 const APP_ID: &str = "dev.cytechteam.wtf-liney";
 
 fn main() -> glib::ExitCode {
@@ -163,9 +165,8 @@ fn build_ui(app: &adw::Application) {
     composer.add_css_class("composer-entry");
     composer.set_hexpand(true);
     composer.set_valign(gtk::Align::Center);
-    let send_button = gtk::Button::builder()
-        .icon_name("mail-send-symbolic")
-        .build();
+    let send_image = lucide_image("send", 18, "#ffffff");
+    let send_button = gtk::Button::builder().child(&send_image).build();
     send_button.add_css_class("send-button");
     send_button.set_valign(gtk::Align::Center);
     send_button.set_halign(gtk::Align::End);
@@ -191,7 +192,7 @@ fn build_ui(app: &adw::Application) {
     pin_card.append(&pin_label);
     pin_card.append(&login_pin);
     pin_card.set_visible(false);
-    let login_button = auth_button("view-barcode-qr-symbolic", "สร้าง QR Code");
+    let login_button = auth_button("qr-code", "สร้าง QR Code");
     login_button.set_sensitive(false);
     let qr_slot = Rc::new(RefCell::new(None));
     let login_area = gtk::DrawingArea::new();
@@ -212,8 +213,8 @@ fn build_ui(app: &adw::Application) {
     login_stack.set_vhomogeneous(false);
     login_stack.set_hhomogeneous(false);
     login_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    let qr_tab = login_tab("view-barcode-qr-symbolic", "QR Code", true);
-    let email_tab = login_tab("mail-unread-symbolic", "Email / Password", false);
+    let qr_tab = login_tab("qr-code", "QR Code", true);
+    let email_tab = login_tab("mail", "Email / Password", false);
     let email_entry = gtk::Entry::new();
     email_entry.set_placeholder_text(Some("name@example.com"));
     email_entry.set_input_purpose(gtk::InputPurpose::Email);
@@ -225,7 +226,7 @@ fn build_ui(app: &adw::Application) {
     password_entry.set_visibility(false);
     password_entry.add_css_class("login-input");
     password_entry.set_width_chars(24);
-    let email_button = auth_button("go-next-symbolic", "เข้าสู่ระบบด้วย Email");
+    let email_button = auth_button("log-in", "เข้าสู่ระบบด้วย Email");
     email_button.set_sensitive(false);
     let login_error = gtk::Label::new(None);
     login_error.add_css_class("auth-error");
@@ -239,9 +240,8 @@ fn build_ui(app: &adw::Application) {
     list_unread.add_css_class("list-unread-count");
     list_unread.set_visible(false);
 
-    let list_mark_read = gtk::Button::builder()
-        .icon_name("object-select-symbolic")
-        .build();
+    let mark_image = lucide_image("check-check", 19, "#9aa5b5");
+    let list_mark_read = gtk::Button::builder().child(&mark_image).build();
     list_mark_read.add_css_class("list-mark-read");
     list_mark_read.set_size_request(38, 38);
     list_mark_read.set_tooltip_text(Some("ทำเครื่องหมายว่าอ่านทั้งหมด"));
@@ -491,6 +491,8 @@ fn set_login_mode(state: &Rc<RefCell<AppState>>, email: bool) {
         .login_stack
         .set_visible_child_name(if email { "email" } else { "qr" });
     state.login_button.set_visible(!email);
+    set_login_tab_content(&state.qr_tab, "qr-code", "QR Code", !email);
+    set_login_tab_content(&state.email_tab, "mail", "Email / Password", email);
     if email {
         state.email_tab.add_css_class("active");
         state.qr_tab.remove_css_class("active");
@@ -535,7 +537,7 @@ fn submit_password_login(state: &Rc<RefCell<AppState>>) {
     let mut state = state.borrow_mut();
     state.login_busy = true;
     state.login_error.set_visible(false);
-    set_auth_button_content(&state.email_button, "go-next-symbolic", "กำลังตรวจสอบบัญชี…");
+    set_auth_button_content(&state.email_button, "log-in", "กำลังตรวจสอบบัญชี…");
     state.pin_card.set_visible(false);
     state.refresh_login_buttons();
     state
@@ -595,23 +597,18 @@ fn nav_rail(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     brand.append(&brand_mark());
     rail.append(&brand);
 
-    rail.append(&rail_button("message-new-symbolic", "แชท", true, None));
-    rail.append(&rail_button("system-users-symbolic", "เพื่อน", false, None));
-    rail.append(&rail_button("starred-symbolic", "OpenChat", false, None));
-    rail.append(&rail_button("call-start-symbolic", "โทร", false, None));
+    rail.append(&rail_button("message-circle", "แชท", true, None));
+    rail.append(&rail_button("users", "เพื่อน", false, None));
+    rail.append(&rail_button("sparkles", "OpenChat", false, None));
+    rail.append(&rail_button("phone", "โทร", false, None));
 
     let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     spacer.set_vexpand(true);
     rail.append(&spacer);
 
     let badge = state.borrow().rail_badge.clone();
-    rail.append(&rail_button(
-        "notifications-symbolic",
-        "ยังไม่อ่าน",
-        false,
-        Some(&badge),
-    ));
-    rail.append(&rail_button("emblem-system-symbolic", "ตั้งค่า", false, None));
+    rail.append(&rail_button("bell", "ยังไม่อ่าน", false, Some(&badge)));
+    rail.append(&rail_button("settings", "ตั้งค่า", false, None));
     rail
 }
 
@@ -621,8 +618,17 @@ fn rail_button(icon: &str, label: &str, active: bool, badge: Option<&gtk::Label>
     bar.set_size_request(3, 27);
     bar.set_valign(gtk::Align::Center);
 
-    let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(18);
+    let (icon_size, stroke) = if matches!(icon, "bell" | "settings") {
+        (19, 2.0)
+    } else {
+        (20, 1.9)
+    };
+    let image = lucide_image_stroke(
+        icon,
+        icon_size,
+        if active { "#6aefaa" } else { "#c0cad9" },
+        stroke,
+    );
     let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
     inner.add_css_class("rail-inner");
     inner.set_halign(gtk::Align::Center);
@@ -658,6 +664,30 @@ fn rail_button(icon: &str, label: &str, active: bool, badge: Option<&gtk::Label>
     }
     button.set_tooltip_text(Some(label));
     button
+}
+
+fn lucide_image(name: &str, size: i32, color: &str) -> gtk::Image {
+    lucide_image_stroke(name, size, color, 2.0)
+}
+
+fn lucide_image_stroke(name: &str, size: i32, color: &str, stroke: f64) -> gtk::Image {
+    let image = gtk::Image::new();
+    image.set_size_request(size, size);
+    let Some(inner) = lucide::svg_inner(name) else {
+        return image;
+    };
+    let pixel = size.max(1) * 2;
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{pixel}" height="{pixel}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{inner}</svg>"#
+    );
+    let bytes = glib::Bytes::from(svg.as_bytes());
+    let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
+    if let Ok(pixbuf) = Pixbuf::from_stream(&stream, gtk::gio::Cancellable::NONE) {
+        let texture = gdk::Texture::for_pixbuf(&pixbuf);
+        image.set_paintable(Some(&texture));
+        image.set_pixel_size(size);
+    }
+    image
 }
 
 fn brand_logo(size: i32) -> gtk::Widget {
@@ -707,8 +737,7 @@ fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     spacer.set_hexpand(true);
     top.append(&spacer);
     top.append(&state.borrow().list_mark_read);
-    let plus = gtk::Image::from_icon_name("list-add-symbolic");
-    plus.set_pixel_size(18);
+    let plus = lucide_image("plus", 20, "#ffffff");
     let new_chat = gtk::Button::builder().child(&plus).build();
     new_chat.add_css_class("new-chat-button");
     new_chat.set_tooltip_text(Some("สร้างแชทใหม่ (M2)"));
@@ -738,7 +767,7 @@ fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
     filters.add_css_class("filter-row");
     filters.append(&chip("ทั้งหมด", true));
     filters.append(&chip("ยังไม่อ่าน", false));
-    filters.append(&chip("บอท", false));
+    filters.append(&chip_with_icon("บอท", "bot", false));
     filters.append(&filter_more_chip());
     panel.append(&filters);
     panel.append(&state.borrow().list_stack);
@@ -747,8 +776,7 @@ fn chat_panel(state: &Rc<RefCell<AppState>>) -> gtk::Box {
 
 fn filter_more_chip() -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-    let more_icon = gtk::Image::from_icon_name("view-more-symbolic");
-    more_icon.set_pixel_size(16);
+    let more_icon = lucide_image("ellipsis", 16, "#9aa5b5");
     content.append(&more_icon);
     let label = gtk::Label::new(Some("เพิ่มเติม"));
     label.add_css_class("filter-more-label");
@@ -756,13 +784,24 @@ fn filter_more_chip() -> gtk::Button {
     label.set_hexpand(true);
     label.set_xalign(0.0);
     content.append(&label);
-    let chevron = gtk::Image::from_icon_name("pan-down-symbolic");
-    chevron.set_pixel_size(13);
+    let chevron = lucide_image("chevron-down", 13, "#9aa5b5");
     content.append(&chevron);
     let button = gtk::Button::builder().child(&content).build();
     button.add_css_class("filter-chip");
     button.add_css_class("filter-more");
     button.set_hexpand(true);
+    button
+}
+
+fn chip_with_icon(label: &str, icon: &str, active: bool) -> gtk::Button {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    content.append(&lucide_image(icon, 14, "#9aa5b5"));
+    content.append(&gtk::Label::new(Some(label)));
+    let button = gtk::Button::builder().child(&content).build();
+    button.add_css_class("filter-chip");
+    if active {
+        button.add_css_class("active");
+    }
     button
 }
 
@@ -794,25 +833,25 @@ fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     header.append(&spacer);
-    for (icon, label) in [
-        ("system-search-symbolic", "ค้นหา"),
-        ("call-start-symbolic", "โทร"),
-        ("camera-video-symbolic", "วิดีโอ"),
-        ("view-more-symbolic", "เพิ่มเติม"),
+    for (icon, label, size) in [
+        ("search", "ค้นหา", 18),
+        ("phone", "โทร", 18),
+        ("video", "วิดีโอ", 19),
+        ("ellipsis", "เพิ่มเติม", 20),
     ] {
-        header.append(&icon_button(icon, label));
+        header.append(&icon_button_colored(icon, label, size, "#9aa5b5"));
     }
     panel.append(&header);
     panel.append(&state.borrow().messages_scroller);
 
     let composer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     composer.add_css_class("composer");
-    for icon in [
-        "mail-attachment-symbolic",
-        "insert-image-symbolic",
-        "face-smile-symbolic",
+    for (icon, label) in [
+        ("paperclip", "แนบไฟล์"),
+        ("image", "รูปภาพ"),
+        ("smile", "สติกเกอร์"),
     ] {
-        composer.append(&icon_button(icon, "แนบ"));
+        composer.append(&icon_button_colored(icon, label, 19, "#6f7b8c"));
     }
     composer.append(&state.borrow().composer);
     composer.append(&state.borrow().send_button);
@@ -885,9 +924,7 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     idle_icon.add_css_class("auth-engine-icon");
     idle_icon.set_size_request(58, 58);
     idle_icon.set_halign(gtk::Align::Center);
-    let idle_image = gtk::Image::from_icon_name("view-barcode-qr-symbolic");
-    idle_image.set_pixel_size(27);
-    idle_icon.append(&idle_image);
+    idle_icon.append(&lucide_image("qr-code", 27, "#129553"));
     idle.append(&idle_icon);
     idle.append(&state.borrow().login_idle_title);
     idle.append(&state.borrow().login_status);
@@ -905,8 +942,7 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     qr_zone.append(&qr_card);
     let instruction = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     instruction.add_css_class("qr-instruction");
-    let instruction_icon = gtk::Image::from_icon_name("view-barcode-qr-symbolic");
-    instruction_icon.set_pixel_size(18);
+    let instruction_icon = lucide_image("qr-code", 18, "#6ee7a8");
     instruction_icon.set_valign(gtk::Align::Start);
     instruction.append(&instruction_icon);
     let instruction_copy = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -938,12 +974,12 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     form.append(&login_field(
         "Email ของบัญชี LINE",
         &state.borrow().email_entry,
-        "mail-unread-symbolic",
+        "mail",
     ));
     form.append(&login_field(
         "Password ของบัญชี LINE",
         &state.borrow().password_entry,
-        "dialog-password-symbolic",
+        "key-round",
     ));
     form.append(&state.borrow().email_button);
     let note = gtk::Label::new(Some(
@@ -971,8 +1007,7 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     disclaimer_toggle.add_css_class("auth-disclaimer-toggle");
     let disclaimer_header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     disclaimer_header.set_hexpand(true);
-    let warn_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
-    warn_icon.set_pixel_size(18);
+    let warn_icon = lucide_image("triangle-alert", 18, "#b98936");
     disclaimer_header.append(&warn_icon);
     let disclaimer_title = gtk::Label::new(Some("ข้อควรระวังการใช้งาน"));
     disclaimer_title.add_css_class("auth-disclaimer-title");
@@ -1061,8 +1096,7 @@ fn auth_button(icon: &str, label: &str) -> gtk::Button {
 fn set_auth_button_content(button: &gtk::Button, icon: &str, label: &str) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.set_halign(gtk::Align::Center);
-    let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(17);
+    let image = lucide_image(icon, 17, "#ffffff");
     image.add_css_class("auth-button-icon");
     content.append(&image);
     let caption = gtk::Label::new(Some(label));
@@ -1072,19 +1106,22 @@ fn set_auth_button_content(button: &gtk::Button, icon: &str, label: &str) {
 }
 
 fn login_tab(icon: &str, label: &str, active: bool) -> gtk::Button {
-    let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(15);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    content.set_halign(gtk::Align::Center);
-    content.append(&image);
-    let caption = gtk::Label::new(Some(label));
-    content.append(&caption);
-    let button = gtk::Button::builder().child(&content).build();
+    let button = gtk::Button::new();
     button.add_css_class("login-tab");
     if active {
         button.add_css_class("active");
     }
+    set_login_tab_content(&button, icon, label, active);
     button
+}
+
+fn set_login_tab_content(button: &gtk::Button, icon: &str, label: &str, active: bool) {
+    let image = lucide_image(icon, 15, if active { "#128d50" } else { "#9aa5b5" });
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.set_halign(gtk::Align::Center);
+    content.append(&image);
+    content.append(&gtk::Label::new(Some(label)));
+    button.set_child(Some(&content));
 }
 
 fn login_field(label: &str, entry: &gtk::Entry, icon: &str) -> gtk::Box {
@@ -1096,8 +1133,7 @@ fn login_field(label: &str, entry: &gtk::Entry, icon: &str) -> gtk::Box {
     field.append(&caption);
     let wrap = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     wrap.add_css_class("auth-input-wrap");
-    let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(16);
+    let image = lucide_image(icon, 16, "#6f7b8c");
     wrap.append(&image);
     wrap.append(entry);
     field.append(&wrap);
@@ -1283,11 +1319,7 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
                         .set_text(&format!("เข้าสู่ระบบไม่สำเร็จ: {detail}"));
                     state.login_error.set_visible(true);
                     state.pin_card.set_visible(false);
-                    set_auth_button_content(
-                        &state.email_button,
-                        "go-next-symbolic",
-                        "เข้าสู่ระบบด้วย Email",
-                    );
+                    set_auth_button_content(&state.email_button, "log-in", "เข้าสู่ระบบด้วย Email");
                     state.refresh_login_buttons();
                 }
             }
@@ -1745,8 +1777,9 @@ fn message_text(message: &Message) -> String {
     }
 }
 
-fn icon_button(icon: &str, label: &str) -> gtk::Button {
-    let button = gtk::Button::builder().icon_name(icon).build();
+fn icon_button_colored(icon: &str, label: &str, size: i32, color: &str) -> gtk::Button {
+    let image = lucide_image(icon, size, color);
+    let button = gtk::Button::builder().child(&image).build();
     button.add_css_class("icon-button");
     button.set_tooltip_text(Some(label));
     button
