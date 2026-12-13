@@ -186,8 +186,7 @@ fn build_ui(app: &adw::Application) {
     pin_card.append(&pin_label);
     pin_card.append(&login_pin);
     pin_card.set_visible(false);
-    let login_button = gtk::Button::with_label("สร้าง QR Code");
-    login_button.add_css_class("auth-primary");
+    let login_button = auth_button("view-barcode-qr-symbolic", "สร้าง QR Code");
     login_button.set_sensitive(false);
     let qr_slot = Rc::new(RefCell::new(None));
     let login_area = gtk::DrawingArea::new();
@@ -202,7 +201,11 @@ fn build_ui(app: &adw::Application) {
         });
     }
     let qr_stack = gtk::Stack::new();
+    qr_stack.set_vhomogeneous(false);
+    qr_stack.set_hhomogeneous(false);
     let login_stack = gtk::Stack::new();
+    login_stack.set_vhomogeneous(false);
+    login_stack.set_hhomogeneous(false);
     login_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     let qr_tab = login_tab("view-barcode-qr-symbolic", "QR Code", true);
     let email_tab = login_tab("mail-unread-symbolic", "Email / Password", false);
@@ -217,8 +220,7 @@ fn build_ui(app: &adw::Application) {
     password_entry.set_visibility(false);
     password_entry.add_css_class("login-input");
     password_entry.set_width_chars(24);
-    let email_button = gtk::Button::with_label("เข้าสู่ระบบด้วย Email");
-    email_button.add_css_class("auth-primary");
+    let email_button = auth_button("go-next-symbolic", "เข้าสู่ระบบด้วย Email");
     email_button.set_sensitive(false);
     let login_error = gtk::Label::new(None);
     login_error.add_css_class("auth-error");
@@ -300,8 +302,8 @@ fn build_ui(app: &adw::Application) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Liney")
-        .default_width(1164)
-        .default_height(792)
+        .default_width(1160)
+        .default_height(760)
         .build();
     window.set_content(Some(&stack));
     window.present();
@@ -422,6 +424,7 @@ fn set_login_mode(state: &Rc<RefCell<AppState>>, email: bool) {
     state
         .login_stack
         .set_visible_child_name(if email { "email" } else { "qr" });
+    state.login_button.set_visible(!email);
     if email {
         state.email_tab.add_css_class("active");
         state.qr_tab.remove_css_class("active");
@@ -466,7 +469,7 @@ fn submit_password_login(state: &Rc<RefCell<AppState>>) {
     let mut state = state.borrow_mut();
     state.login_busy = true;
     state.login_error.set_visible(false);
-    state.email_button.set_label("กำลังตรวจสอบบัญชี…");
+    set_auth_button_content(&state.email_button, "go-next-symbolic", "กำลังตรวจสอบบัญชี…");
     state.pin_card.set_visible(false);
     state.refresh_login_buttons();
     state
@@ -733,21 +736,23 @@ fn conversation_panel(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     overlay
 }
 
-fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    page.add_css_class("login-page");
-    page.set_halign(gtk::Align::Center);
-    page.set_valign(gtk::Align::Start);
+fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
+    let page = gtk::Overlay::new();
     page.set_vexpand(true);
-    page.set_margin_top(8);
-    page.set_margin_bottom(20);
+    page.set_hexpand(true);
+    let backdrop = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    backdrop.add_css_class("login-page");
+    backdrop.set_vexpand(true);
+    backdrop.set_hexpand(true);
+    page.set_child(Some(&backdrop));
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("login-card");
     card.set_halign(gtk::Align::Center);
+    card.set_valign(gtk::Align::Center);
     card.set_hexpand_set(true);
     card.set_hexpand(false);
-    card.set_size_request(520, -1);
+    card.set_size_request(520, 621);
 
     let brand = gtk::Box::new(gtk::Orientation::Vertical, 0);
     brand.add_css_class("login-brand");
@@ -755,7 +760,7 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
     brand.append(&brand_logo(54));
     card.append(&brand);
 
-    let eyebrow = gtk::Label::new(Some("LINEJS · DESKTOPWIN"));
+    let eyebrow = gtk::Label::new(Some(&format!("LINEJS · {}", client_identity_label())));
     eyebrow.add_css_class("eyebrow");
     eyebrow.set_halign(gtk::Align::Center);
     card.append(&eyebrow);
@@ -783,6 +788,10 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
     let idle = gtk::Box::new(gtk::Orientation::Vertical, 7);
     idle.add_css_class("auth-idle");
     idle.set_valign(gtk::Align::Center);
+    idle.set_size_request(-1, 176);
+    let idle_top = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    idle_top.set_vexpand(true);
+    idle.append(&idle_top);
     let idle_icon = gtk::Box::new(gtk::Orientation::Vertical, 0);
     idle_icon.add_css_class("auth-engine-icon");
     idle_icon.set_size_request(58, 58);
@@ -793,7 +802,9 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
     idle.append(&idle_icon);
     idle.append(&state.borrow().login_idle_title);
     idle.append(&state.borrow().login_status);
-    idle.append(&state.borrow().login_button);
+    let idle_bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    idle_bottom.set_vexpand(true);
+    idle.append(&idle_bottom);
 
     let qr_zone = gtk::Box::new(gtk::Orientation::Vertical, 13);
     qr_zone.add_css_class("qr-zone");
@@ -829,8 +840,12 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
     qr_page.append(&qr_stack);
 
     let email_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    email_page.set_vexpand_set(true);
+    email_page.set_vexpand(false);
     let form = gtk::Box::new(gtk::Orientation::Vertical, 11);
     form.add_css_class("auth-password-form");
+    form.set_vexpand_set(true);
+    form.set_vexpand(false);
     form.append(&login_field(
         "Email ของบัญชี LINE",
         &state.borrow().email_entry,
@@ -839,7 +854,7 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
     form.append(&login_field(
         "Password ของบัญชี LINE",
         &state.borrow().password_entry,
-        "system-lock-screen-symbolic",
+        "dialog-password-symbolic",
     ));
     form.append(&state.borrow().email_button);
     let note = gtk::Label::new(Some(
@@ -861,27 +876,50 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
     card.append(&state.borrow().pin_card);
     card.append(&state.borrow().login_error);
 
-    let disclaimer = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    let disclaimer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     disclaimer.add_css_class("auth-disclaimer");
+    let disclaimer_toggle = gtk::Button::new();
+    disclaimer_toggle.add_css_class("auth-disclaimer-toggle");
+    let disclaimer_header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    disclaimer_header.set_hexpand(true);
     let warn_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
     warn_icon.set_pixel_size(18);
-    warn_icon.set_valign(gtk::Align::Start);
-    disclaimer.append(&warn_icon);
-    let disclaimer_copy = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    disclaimer_header.append(&warn_icon);
     let disclaimer_title = gtk::Label::new(Some("ข้อควรระวังการใช้งาน"));
     disclaimer_title.add_css_class("auth-disclaimer-title");
     disclaimer_title.set_xalign(0.0);
+    disclaimer_header.append(&disclaimer_title);
+    let header_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    header_spacer.set_hexpand(true);
+    disclaimer_header.append(&header_spacer);
+    let disclaimer_more = gtk::Label::new(Some("อ่านรายละเอียด"));
+    disclaimer_more.add_css_class("auth-disclaimer-more");
+    disclaimer_header.append(&disclaimer_more);
+    disclaimer_toggle.set_child(Some(&disclaimer_header));
+    disclaimer.append(&disclaimer_toggle);
     let disclaimer_body = gtk::Label::new(Some(
-        "Liney ไม่ใช่แอปทางการของ LINE — การใช้ LINEJS อาจขัด TOS และบัญชีอาจถูกจำกัด ใช้งานด้วยความเสี่ยงของคุณเอง",
+        "Liney ไม่ใช่แอป Official ของ LINE และไม่ได้รับการรับรองจาก LY Corporation การใช้ LINEJS อาจขัดกับ TOS ของ LINE บัญชีอาจถูกจำกัดหรือระงับ ใช้งานด้วยความเสี่ยงของคุณเอง",
     ));
     disclaimer_body.add_css_class("auth-disclaimer-body");
     disclaimer_body.set_wrap(true);
     disclaimer_body.set_width_chars(52);
     disclaimer_body.set_max_width_chars(52);
     disclaimer_body.set_xalign(0.0);
-    disclaimer_copy.append(&disclaimer_title);
-    disclaimer_copy.append(&disclaimer_body);
-    disclaimer.append(&disclaimer_copy);
+    disclaimer_body.set_visible(false);
+    disclaimer.append(&disclaimer_body);
+    {
+        let body = disclaimer_body.clone();
+        let more = disclaimer_more.clone();
+        disclaimer_toggle.connect_clicked(move |_| {
+            let open = !body.is_visible();
+            body.set_visible(open);
+            more.set_text(if open {
+                "ย่อ"
+            } else {
+                "อ่านรายละเอียด"
+            });
+        });
+    }
     card.append(&disclaimer);
 
     let consent_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -896,20 +934,53 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::ScrolledWindow {
     consent_label.set_xalign(0.0);
     consent_row.append(&consent_label);
     card.append(&consent_row);
+    card.append(&state.borrow().login_button);
 
-    let center = gtk::CenterBox::new();
-    center.set_center_widget(Some(&card));
-    center.set_hexpand(true);
-    page.append(&center);
+    let footnote = gtk::Label::new(Some(&format!(
+        "Client: {} · Credential: session-only · E2EE storage อยู่ที่ ~/.local/share/wtf-liney · ไม่มี Liney server กลาง",
+        client_identity_label()
+    )));
+    footnote.add_css_class("login-footnote");
+    footnote.set_halign(gtk::Align::Center);
+    footnote.set_justify(gtk::Justification::Center);
+    footnote.set_wrap(true);
+    footnote.set_max_width_chars(64);
+    card.append(&footnote);
+
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .child(&page)
-        .hexpand(true)
-        .vexpand(true)
+        .propagate_natural_height(true)
+        .max_content_height(720)
+        .width_request(520)
+        .child(&card)
         .build();
     scroller.add_css_class("login-scroller");
-    scroller
+    scroller.set_halign(gtk::Align::Center);
+    scroller.set_valign(gtk::Align::Center);
+    scroller.set_margin_top(8);
+    page.add_overlay(&scroller);
+    page
+}
+
+fn auth_button(icon: &str, label: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("auth-primary");
+    set_auth_button_content(&button, icon, label);
+    button
+}
+
+fn set_auth_button_content(button: &gtk::Button, icon: &str, label: &str) {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    content.set_halign(gtk::Align::Center);
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(17);
+    image.add_css_class("auth-button-icon");
+    content.append(&image);
+    let caption = gtk::Label::new(Some(label));
+    caption.add_css_class("auth-button-label");
+    content.append(&caption);
+    button.set_child(Some(&content));
 }
 
 fn login_tab(icon: &str, label: &str, active: bool) -> gtk::Button {
@@ -1109,7 +1180,11 @@ fn handle_core_event(state: &Rc<RefCell<AppState>>, event: CoreEvent) {
                         .set_text(&format!("เข้าสู่ระบบไม่สำเร็จ: {detail}"));
                     state.login_error.set_visible(true);
                     state.pin_card.set_visible(false);
-                    state.email_button.set_label("เข้าสู่ระบบด้วย Email");
+                    set_auth_button_content(
+                        &state.email_button,
+                        "go-next-symbolic",
+                        "เข้าสู่ระบบด้วย Email",
+                    );
                     state.refresh_login_buttons();
                 }
             }
@@ -1521,6 +1596,24 @@ fn color_for(seed: &str) -> &'static str {
         acc.wrapping_mul(31).wrapping_add(byte as usize)
     });
     CLASSES[hash % CLASSES.len()]
+}
+
+fn client_identity_label() -> String {
+    let pretty = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|contents| {
+            contents
+                .lines()
+                .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+                .map(|value| value.trim_matches('"').to_string())
+        })
+        .unwrap_or_else(|| "Linux".to_string());
+    let label: String = pretty
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ' ' | '-'))
+        .collect();
+    let label = label.trim().replace(' ', "-");
+    format!("Liney-{label}")
 }
 
 fn format_chat_time(ms: i64) -> String {

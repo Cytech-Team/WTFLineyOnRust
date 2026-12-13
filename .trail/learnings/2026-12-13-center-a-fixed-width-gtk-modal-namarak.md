@@ -1,5 +1,5 @@
 ---
-title: Center a fixed-width GTK modal with GtkCenterBox
+title: Center a fixed-size GTK modal with an overlay scroller
 author: Namarak
 date: 2026-12-13
 branch: master
@@ -16,7 +16,10 @@ touches:
 ---
 
 ## Decided
-In crates/liney-gtk/src/main.rs build_login_page, center the auth card with GtkCenterBox and keep it at 520px.
+In crates/liney-gtk/src/main.rs build_login_page, keep the auth card at 520x621 and center it with GtkOverlay: a full-size backdrop is the child, and the card sits in a ScrolledWindow with propagate_natural_height and max_content_height 720, valign Center.
+
+## Tried and ruled out
+A vertical GtkBox gave the card the full page width (920px) despite halign Center and a 520px request. GtkCenterBox fixed the width but kept the card top-aligned and let it fill the page height.
 
 ## Watch out
-A vertical GtkBox allocated the card 920px even with halign Center, a 520px size request and hexpand false. GtkCenterBox gave it its natural 522px; without it the auth modal stretched across the window and clipped.
+GtkStack is homogeneous by default: hidden pages make the visible one as tall as the largest, which inflated the auth card. Set vhomogeneous(false) and hhomogeneous(false) on the stack.
