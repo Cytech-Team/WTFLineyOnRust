@@ -93,6 +93,7 @@ struct AppState {
     media: HashMap<String, Pixbuf>,
     current_messages: Vec<Message>,
     compact: bool,
+    settings_overlay: gtk::Overlay,
 }
 
 fn build_ui(app: &adw::Application) {
@@ -270,6 +271,13 @@ fn build_ui(app: &adw::Application) {
     history_pill.set_margin_top(80);
     history_pill.set_visible(false);
 
+    let settings_overlay = gtk::Overlay::new();
+    settings_overlay.set_visible(false);
+    settings_overlay.set_hexpand(true);
+    settings_overlay.set_vexpand(true);
+    settings_overlay.set_halign(gtk::Align::Fill);
+    settings_overlay.set_valign(gtk::Align::Fill);
+
     let rail_badge = gtk::Label::new(None);
     rail_badge.add_css_class("rail-badge");
     rail_badge.set_can_target(false);
@@ -330,13 +338,18 @@ fn build_ui(app: &adw::Application) {
         media: HashMap::new(),
         current_messages: Vec::new(),
         compact: true,
+        settings_overlay: settings_overlay.clone(),
     }));
 
     state.borrow().show_empty_conversation();
     connect_signals(&state);
+    populate_settings_overlay(&state);
     let main_page = build_main_page(&state);
+    let main_overlay = gtk::Overlay::new();
+    main_overlay.set_child(Some(&main_page));
+    main_overlay.add_overlay(&state.borrow().settings_overlay);
     let login_page = build_login_page(&state);
-    stack.add_named(&main_page, Some("main"));
+    stack.add_named(&main_overlay, Some("main"));
     stack.add_named(&login_page, Some("login"));
     stack.set_visible_child_name("main");
 
@@ -617,7 +630,14 @@ fn nav_rail(state: &Rc<RefCell<AppState>>) -> gtk::Box {
 
     let badge = state.borrow().rail_badge.clone();
     rail.append(&rail_button("bell", "ยังไม่อ่าน", false, Some(&badge)));
-    rail.append(&rail_button("settings", "ตั้งค่า", false, None));
+    let settings_button = rail_button("settings", "ตั้งค่า", false, None);
+    {
+        let state = state.clone();
+        settings_button.connect_clicked(move |_| {
+            state.borrow().settings_overlay.set_visible(true);
+        });
+    }
+    rail.append(&settings_button);
     rail
 }
 
@@ -1220,6 +1240,290 @@ fn login_field(label: &str, entry: &gtk::Entry, icon: &str) -> gtk::Box {
     entry.add_controller(focus);
     field.append(&wrap);
     field
+}
+
+fn populate_settings_overlay(state: &Rc<RefCell<AppState>>) {
+    let overlay = state.borrow().settings_overlay.clone();
+    overlay.set_focusable(true);
+    let scrim = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    scrim.add_css_class("settings-backdrop");
+    scrim.set_hexpand(true);
+    scrim.set_vexpand(true);
+    {
+        let state = state.clone();
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |_, _, _, _| {
+            state.borrow().settings_overlay.set_visible(false);
+        });
+        scrim.add_controller(click);
+    }
+    overlay.set_child(Some(&scrim));
+
+    let card = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    card.add_css_class("settings-modal");
+    card.set_size_request(1030, 728);
+    card.set_halign(gtk::Align::Center);
+    card.set_valign(gtk::Align::Center);
+    card.append(&settings_nav());
+    card.append(&settings_content(state));
+    overlay.add_overlay(&card);
+
+    let keys = gtk::EventControllerKey::new();
+    let state = state.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            state.borrow().settings_overlay.set_visible(false);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    overlay.add_controller(keys);
+}
+
+fn settings_nav() -> gtk::Box {
+    let nav = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    nav.add_css_class("settings-nav");
+    nav.set_size_request(226, -1);
+
+    let brand = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    brand.add_css_class("settings-brand");
+    brand.append(&brand_logo(42));
+    let brand_copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let brand_name = gtk::Label::new(Some("Liney"));
+    brand_name.add_css_class("settings-brand-name");
+    brand_name.set_xalign(0.0);
+    let brand_sub = gtk::Label::new(Some("ตัวเลือกแอปพลิเคชัน"));
+    brand_sub.add_css_class("settings-brand-sub");
+    brand_sub.set_xalign(0.0);
+    brand_copy.append(&brand_name);
+    brand_copy.append(&brand_sub);
+    brand.append(&brand_copy);
+    nav.append(&brand);
+
+    settings_nav_group(
+        &nav,
+        "บัญชีและแอปพลิเคชัน",
+        &[
+            ("settings", "ทั่วไป", true),
+            ("user-round", "โปรไฟล์", false),
+            ("monitor", "หน้าตาแอป", false),
+        ],
+    );
+    settings_nav_group(
+        &nav,
+        "การสื่อสาร",
+        &[
+            ("message-circle", "แชต", false),
+            ("bell", "การแจ้งเตือน", false),
+            ("image", "รูปภาพและสื่อ", false),
+            ("phone", "การโทร", false),
+            ("users", "เพื่อน", false),
+            ("sparkles", "บริการ LINE", false),
+            ("sparkles", "OpenChat", false),
+        ],
+    );
+    settings_nav_group(
+        &nav,
+        "ระบบ",
+        &[
+            ("shield", "ขั้นสูง", false),
+            ("link-2", "นักพัฒนา", false),
+            ("info", "เกี่ยวกับ Liney", false),
+        ],
+    );
+
+    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    spacer.set_vexpand(true);
+    nav.append(&spacer);
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    footer.add_css_class("settings-nav-footer");
+    footer.append(&lucide_image("shield-check", 14, "#12b85e"));
+    let footer_label = gtk::Label::new(Some("จัดการข้อมูลจากแอป Liney"));
+    footer_label.add_css_class("settings-nav-footer-label");
+    footer_label.set_xalign(0.0);
+    footer.append(&footer_label);
+    nav.append(&footer);
+    nav
+}
+
+fn settings_nav_group(nav: &gtk::Box, label: &str, entries: &[(&str, &str, bool)]) {
+    let group = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    group.add_css_class("settings-nav-group");
+    let title = gtk::Label::new(Some(label));
+    title.add_css_class("settings-nav-group-label");
+    title.set_xalign(0.0);
+    group.append(&title);
+    for (icon, label, active) in entries {
+        group.append(&settings_nav_button(icon, label, *active));
+    }
+    nav.append(&group);
+}
+
+fn settings_nav_button(icon: &str, label: &str, active: bool) -> gtk::Button {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    content.append(&lucide_image(
+        icon,
+        17,
+        if active { "#6aefaa" } else { "#9aa5b5" },
+    ));
+    let caption = gtk::Label::new(Some(label));
+    caption.set_xalign(0.0);
+    content.append(&caption);
+    let button = gtk::Button::builder().child(&content).build();
+    button.add_css_class("settings-nav-button");
+    if active {
+        button.add_css_class("active");
+    }
+    button
+}
+
+fn settings_content(state: &Rc<RefCell<AppState>>) -> gtk::Box {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.add_css_class("settings-content");
+    content.set_hexpand(true);
+
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    header.add_css_class("settings-header");
+    let copy = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    copy.set_hexpand(true);
+    let breadcrumb = gtk::Label::new(Some("ตั้งค่า / บัญชีและแอปพลิเคชัน"));
+    breadcrumb.add_css_class("settings-breadcrumb");
+    breadcrumb.set_xalign(0.0);
+    let title = gtk::Label::new(Some("ทั่วไป"));
+    title.add_css_class("settings-title");
+    title.set_xalign(0.0);
+    let description = gtk::Label::new(Some("ภาษา ฟอนต์ และการเริ่มต้นแอป"));
+    description.add_css_class("settings-description");
+    description.set_xalign(0.0);
+    copy.append(&breadcrumb);
+    copy.append(&title);
+    copy.append(&description);
+    header.append(&copy);
+
+    let close_image = lucide_image("x", 18, "#9aa5b5");
+    let close = gtk::Button::builder().child(&close_image).build();
+    close.add_css_class("settings-close");
+    close.set_valign(gtk::Align::Start);
+    {
+        let state = state.clone();
+        close.connect_clicked(move |_| {
+            state.borrow().settings_overlay.set_visible(false);
+        });
+    }
+    header.append(&close);
+    content.append(&header);
+
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.add_css_class("settings-scroll");
+    let (language_group, language_card) = settings_group("ภาษาและฟอนต์");
+    let language = gtk::DropDown::from_strings(&["ไทย", "English", "中文 (繁體)"]);
+    language.set_selected(0);
+    language.add_css_class("settings-select");
+    language.set_valign(gtk::Align::Center);
+    language.set_size_request(125, 34);
+    language_card.append(&setting_row(
+        "ภาษา",
+        "ภาษาที่ใช้แสดงในแอป",
+        language.upcast_ref(),
+    ));
+    language_card.append(&settings_separator());
+    let font = gtk::Label::new(Some("System UI"));
+    font.add_css_class("settings-badge");
+    font.set_valign(gtk::Align::Center);
+    font.set_size_request(80, 34);
+    language_card.append(&setting_row(
+        "ฟอนต์",
+        "ใช้ฟอนต์ของระบบเป็นค่าเริ่มต้น",
+        font.upcast_ref(),
+    ));
+    page.append(&language_group);
+
+    let (startup_group, startup_card) = settings_group("เริ่มต้นระบบ");
+    startup_card.append(&setting_row(
+        "เปิดแอปพร้อมระบบ",
+        "เริ่ม Liney เมื่อเข้าสู่ระบบ",
+        settings_switch(false).upcast_ref(),
+    ));
+    startup_card.append(&settings_separator());
+    startup_card.append(&setting_row(
+        "ย่อไว้ใน System Tray",
+        "ปิดหน้าต่างโดยไม่ปิดการทำงาน",
+        settings_switch(false).upcast_ref(),
+    ));
+    page.append(&startup_group);
+
+    let (appearance_group, appearance_card) = settings_group("หน้าตาแอป");
+    appearance_card.append(&setting_row(
+        "ซ่อนแชทที่ยังไม่อ่าน",
+        "ซ่อนห้องว่างและกลุ่มที่ LINE ไม่ส่งประวัติกลับมา · OpenChat แสดงเสมอ",
+        settings_switch(true).upcast_ref(),
+    ));
+    appearance_card.append(&settings_separator());
+    appearance_card.append(&setting_row(
+        "ปรับตามธีมระบบ",
+        "ติดตาม Light / Dark ของเครื่องอัตโนมัติในนาทีถัดไป",
+        settings_switch(true).upcast_ref(),
+    ));
+    page.append(&appearance_group);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .child(&page)
+        .vexpand(true)
+        .build();
+    content.append(&scroller);
+    content
+}
+
+fn settings_group(title: &str) -> (gtk::Box, gtk::Box) {
+    let group = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    group.add_css_class("settings-group");
+    let label = gtk::Label::new(Some(title));
+    label.add_css_class("settings-group-title");
+    label.set_xalign(0.0);
+    group.append(&label);
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    card.add_css_class("settings-card");
+    group.append(&card);
+    (group, card)
+}
+
+fn setting_row(title: &str, subtitle: &str, control: &gtk::Widget) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    row.add_css_class("setting-row");
+    let copy = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    copy.set_hexpand(true);
+    let title = gtk::Label::new(Some(title));
+    title.add_css_class("setting-title");
+    title.set_xalign(0.0);
+    let subtitle = gtk::Label::new(Some(subtitle));
+    subtitle.add_css_class("setting-subtitle");
+    subtitle.set_xalign(0.0);
+    subtitle.set_wrap(true);
+    subtitle.set_max_width_chars(64);
+    copy.append(&title);
+    copy.append(&subtitle);
+    row.append(&copy);
+    row.append(control);
+    row
+}
+
+fn settings_separator() -> gtk::Box {
+    let separator = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    separator.add_css_class("setting-separator");
+    separator.set_size_request(-1, 1);
+    separator
+}
+
+fn settings_switch(active: bool) -> gtk::Switch {
+    let toggle = gtk::Switch::new();
+    toggle.set_active(active);
+    toggle.add_css_class("settings-switch");
+    toggle.set_valign(gtk::Align::Center);
+    toggle
 }
 
 fn select_chat_row(state: &Rc<RefCell<AppState>>, chat_id: Option<&str>) {
