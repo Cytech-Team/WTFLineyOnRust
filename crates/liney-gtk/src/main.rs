@@ -90,6 +90,7 @@ struct AppState {
     avatars: HashMap<String, Pixbuf>,
     media: HashMap<String, Pixbuf>,
     current_messages: Vec<Message>,
+    compact: bool,
 }
 
 fn build_ui(app: &adw::Application) {
@@ -319,6 +320,7 @@ fn build_ui(app: &adw::Application) {
         avatars: HashMap::new(),
         media: HashMap::new(),
         current_messages: Vec::new(),
+        compact: true,
     }));
 
     state.borrow().show_empty_conversation();
@@ -337,6 +339,21 @@ fn build_ui(app: &adw::Application) {
         .build();
     window.set_content(Some(&stack));
     window.present();
+
+    {
+        let state = state.clone();
+        let window = window.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+            let compact = window.width() < 1200;
+            let mut state = state.borrow_mut();
+            if state.compact != compact {
+                state.compact = compact;
+                let messages = state.current_messages.clone();
+                state.set_messages(&messages);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     if let Some(mut events) = events {
         let event_state = state.clone();
@@ -1009,14 +1026,13 @@ fn build_login_page(state: &Rc<RefCell<AppState>>) -> gtk::Overlay {
     card.append(&state.borrow().login_button);
 
     let footnote = gtk::Label::new(Some(&format!(
-        "Client: {} · Credential: session-only · E2EE storage อยู่ที่ ~/.local/share/wtf-liney · ไม่มี Liney server กลาง",
+        "Client: {} · Credential: session-only · E2EE storage อยู่ที่ ~/.local/share/wtf-liney · ไม่มี\nLiney server กลาง",
         client_identity_label()
     )));
     footnote.add_css_class("login-footnote");
     footnote.set_halign(gtk::Align::Center);
     footnote.set_justify(gtk::Justification::Center);
     footnote.set_wrap(true);
-    footnote.set_max_width_chars(64);
     card.append(&footnote);
 
     let scroller = gtk::ScrolledWindow::builder()
@@ -1461,6 +1477,7 @@ impl AppState {
                 self.core.clone(),
                 &self.avatars,
                 &self.media,
+                self.compact,
             ));
         }
         scroll_to_bottom(&self.messages_scroller);
@@ -1521,6 +1538,7 @@ fn message_row(
     core: Rc<CoreHandle>,
     avatars: &HashMap<String, Pixbuf>,
     media: &HashMap<String, Pixbuf>,
+    compact: bool,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     row.add_css_class("message-row");
@@ -1568,6 +1586,7 @@ fn message_row(
                 cluster.append(&placeholder);
             }
         }
+        "IMAGE" | "VIDEO" if compact => {}
         "IMAGE" | "VIDEO" => {
             if let Some(pixbuf) = media.get(&message.id) {
                 cluster.append(&photo_card(pixbuf, 280, 190));

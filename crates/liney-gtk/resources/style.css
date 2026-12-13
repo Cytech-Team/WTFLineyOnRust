@@ -532,7 +532,7 @@ window,
 .login-footnote {
   margin-top: 2px;
   color: @subtle;
-  font-size: 9px;
+  font-size: 8px;
   line-height: 1.5;
 }
 .qr-instruction {
