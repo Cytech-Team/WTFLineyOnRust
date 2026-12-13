@@ -145,7 +145,7 @@ fn build_ui(app: &adw::Application) {
     header_status.add_css_class("conv-status");
     header_status.set_xalign(0.0);
 
-    let messages = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let messages = gtk::Box::new(gtk::Orientation::Vertical, 0);
     messages.add_css_class("message-stage");
     let messages_scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -1468,7 +1468,10 @@ impl AppState {
             }
         }
         for (index, message) in messages.iter().enumerate() {
-            if Some(index) == first_unread {
+            let with_divider = Some(index) == first_unread;
+            let compact_image =
+                self.compact && matches!(message.content_type.as_str(), "IMAGE" | "VIDEO");
+            if with_divider && !compact_image {
                 self.messages.append(&new_messages_divider());
             }
             self.messages.append(&message_row(
@@ -1478,6 +1481,7 @@ impl AppState {
                 &self.avatars,
                 &self.media,
                 self.compact,
+                with_divider,
             ));
         }
         scroll_to_bottom(&self.messages_scroller);
@@ -1539,6 +1543,7 @@ fn message_row(
     avatars: &HashMap<String, Pixbuf>,
     media: &HashMap<String, Pixbuf>,
     compact: bool,
+    with_divider: bool,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     row.add_css_class("message-row");
@@ -1654,7 +1659,36 @@ fn message_row(
     }
     cluster.append(&footer);
     row.append(&cluster);
-    row
+
+    let compact_image = compact && matches!(message.content_type.as_str(), "IMAGE" | "VIDEO");
+    let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    wrapper.add_css_class("message-wrap");
+    if compact_image {
+        wrapper.set_size_request(-1, 107);
+        if with_divider {
+            wrapper.append(&vertical_spacer(24));
+            wrapper.append(&new_messages_divider());
+            wrapper.append(&vertical_spacer(17));
+        } else {
+            wrapper.append(&vertical_spacer(64));
+        }
+        wrapper.append(&row);
+        wrapper.append(&vertical_spacer(5));
+    } else {
+        if compact {
+            wrapper.set_size_request(-1, 91);
+        }
+        row.set_margin_top(11);
+        row.set_margin_bottom(11);
+        wrapper.append(&row);
+    }
+    wrapper
+}
+
+fn vertical_spacer(height: i32) -> gtk::Box {
+    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    spacer.set_size_request(-1, height);
+    spacer
 }
 
 fn reaction_symbol(kind: &str) -> &'static str {
