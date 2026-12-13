@@ -246,6 +246,15 @@ fn build_ui(app: &adw::Application) {
     list_mark_read.set_size_request(38, 38);
     list_mark_read.set_tooltip_text(Some("ทำเครื่องหมายว่าอ่านทั้งหมด"));
     list_mark_read.set_visible(false);
+    attach_hover_icon(
+        &list_mark_read,
+        &mark_image,
+        "check-check",
+        19,
+        2.0,
+        "#9aa5b5",
+        "#12b85e",
+    );
 
     let history_pill = gtk::Button::new();
     history_pill.add_css_class("history-pill");
@@ -663,6 +672,15 @@ fn rail_button(icon: &str, label: &str, active: bool, badge: Option<&gtk::Label>
         button.add_css_class("active");
     }
     button.set_tooltip_text(Some(label));
+    attach_hover_icon(
+        &button,
+        &image,
+        icon,
+        icon_size,
+        stroke,
+        if active { "#6aefaa" } else { "#c0cad9" },
+        "#ffffff",
+    );
     button
 }
 
@@ -672,9 +690,14 @@ fn lucide_image(name: &str, size: i32, color: &str) -> gtk::Image {
 
 fn lucide_image_stroke(name: &str, size: i32, color: &str, stroke: f64) -> gtk::Image {
     let image = gtk::Image::new();
+    apply_lucide(&image, name, size, color, stroke);
+    image
+}
+
+fn apply_lucide(image: &gtk::Image, name: &str, size: i32, color: &str, stroke: f64) {
     image.set_size_request(size, size);
     let Some(inner) = lucide::svg_inner(name) else {
-        return image;
+        return;
     };
     let pixel = size.max(1) * 2;
     let svg = format!(
@@ -687,7 +710,31 @@ fn lucide_image_stroke(name: &str, size: i32, color: &str, stroke: f64) -> gtk::
         image.set_paintable(Some(&texture));
         image.set_pixel_size(size);
     }
-    image
+}
+
+fn attach_hover_icon(
+    widget: &impl IsA<gtk::Widget>,
+    image: &gtk::Image,
+    name: &str,
+    size: i32,
+    stroke: f64,
+    normal: &str,
+    hover: &str,
+) {
+    let motion = gtk::EventControllerMotion::new();
+    let enter_image = image.clone();
+    let leave_image = image.clone();
+    let enter_name = name.to_string();
+    let leave_name = name.to_string();
+    let normal = normal.to_string();
+    let hover = hover.to_string();
+    motion.connect_enter(move |_, _, _| {
+        apply_lucide(&enter_image, &enter_name, size, &hover, stroke);
+    });
+    motion.connect_leave(move |_| {
+        apply_lucide(&leave_image, &leave_name, size, &normal, stroke);
+    });
+    widget.add_controller(motion);
 }
 
 fn brand_logo(size: i32) -> gtk::Widget {
@@ -790,18 +837,32 @@ fn filter_more_chip() -> gtk::Button {
     button.add_css_class("filter-chip");
     button.add_css_class("filter-more");
     button.set_hexpand(true);
+    attach_hover_icon(
+        &button, &more_icon, "ellipsis", 16, 2.0, "#9aa5b5", "#edf2f7",
+    );
+    attach_hover_icon(
+        &button,
+        &chevron,
+        "chevron-down",
+        13,
+        2.0,
+        "#9aa5b5",
+        "#edf2f7",
+    );
     button
 }
 
 fn chip_with_icon(label: &str, icon: &str, active: bool) -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-    content.append(&lucide_image(icon, 14, "#9aa5b5"));
+    let image = lucide_image(icon, 14, "#9aa5b5");
+    content.append(&image);
     content.append(&gtk::Label::new(Some(label)));
     let button = gtk::Button::builder().child(&content).build();
     button.add_css_class("filter-chip");
     if active {
         button.add_css_class("active");
     }
+    attach_hover_icon(&button, &image, icon, 14, 2.0, "#9aa5b5", "#edf2f7");
     button
 }
 
@@ -1136,6 +1197,18 @@ fn login_field(label: &str, entry: &gtk::Entry, icon: &str) -> gtk::Box {
     let image = lucide_image(icon, 16, "#6f7b8c");
     wrap.append(&image);
     wrap.append(entry);
+    let focus = gtk::EventControllerFocus::new();
+    let focus_image = image.clone();
+    let icon_name = icon.to_string();
+    focus.connect_enter(move |_| {
+        apply_lucide(&focus_image, &icon_name, 16, "#129553", 2.0);
+    });
+    let focus_image = image.clone();
+    let icon_name = icon.to_string();
+    focus.connect_leave(move |_| {
+        apply_lucide(&focus_image, &icon_name, 16, "#6f7b8c", 2.0);
+    });
+    entry.add_controller(focus);
     field.append(&wrap);
     field
 }
@@ -1782,6 +1855,12 @@ fn icon_button_colored(icon: &str, label: &str, size: i32, color: &str) -> gtk::
     let button = gtk::Button::builder().child(&image).build();
     button.add_css_class("icon-button");
     button.set_tooltip_text(Some(label));
+    let hover = if color == "#9aa5b5" {
+        "#12b85e"
+    } else {
+        "#edf2f7"
+    };
+    attach_hover_icon(&button, &image, icon, size, 2.0, color, hover);
     button
 }
 
